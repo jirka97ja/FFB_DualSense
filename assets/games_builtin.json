@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "games": [
+    {
+      "id": "acc",
+      "title": "Assetto Corsa Competizione",
+      "short_title": "ACC",
+      "steam_app_id": 805550,
+      "install_folder": "Assetto Corsa Competizione",
+      "executables": ["AC2-Win64-Shipping.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "kunos_shm",
+      "udp_port": null,
+      "seed_always": true,
+      "default_profile": {
+        "name": "ACC – Výchozí",
+        "max_angle_deg": 360.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "quickdrive",
+      "title": "Quickdrive",
+      "short_title": "Quickdrive",
+      "steam_app_id": 5643690,
+      "install_folder": "Quickdrive",
+      "executables": ["Quickdrive.exe"],
+      "vjoy_layout": "godot_sdl_triggers",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Quickdrive (260°)",
+        "max_angle_deg": 260.0,
+        "in_game_steer_lock_deg": 260.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "automobilista_2",
+      "title": "Automobilista 2",
+      "short_title": "AMS2",
+      "steam_app_id": 1066890,
+      "install_folder": "Automobilista 2",
+      "executables": ["AMS2AVX.exe", "AMS2.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "madness_shm",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Automobilista 2 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "f1_25",
+      "title": "F1 25",
+      "short_title": "F1 25",
+      "steam_app_id": 3059520,
+      "install_folder": "F1 25",
+      "executables": ["F1_25.exe", "F1_25_dx12.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "codemasters_f1_udp",
+      "udp_port": 20777,
+      "seed_always": false,
+      "default_profile": {
+        "name": "F1 25 (360°)",
+        "max_angle_deg": 360.0,
+        "in_game_steer_lock_deg": 360.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "assetto_corsa",
+      "title": "Assetto Corsa",
+      "short_title": "AC",
+      "steam_app_id": 244210,
+      "install_folder": "assettocorsa",
+      "executables": ["acs.exe", "acs_x86.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "kunos_shm",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Assetto Corsa (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "assetto_corsa_evo",
+      "title": "Assetto Corsa EVO",
+      "short_title": "AC EVO",
+      "steam_app_id": 3058630,
+      "install_folder": "Assetto Corsa EVO",
+      "executables": ["AssettoCorsaEVO.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "kunos_shm",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Assetto Corsa EVO (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "project_cars_2",
+      "title": "Project CARS 2",
+      "short_title": "pCARS 2",
+      "steam_app_id": 378860,
+      "install_folder": "Project CARS 2",
+      "executables": ["pCARS2AVX.exe", "pCARS2.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "madness_shm",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Project CARS 2 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "f1_24",
+      "title": "F1 24",
+      "short_title": "F1 24",
+      "steam_app_id": 2488620,
+      "install_folder": "F1 24",
+      "executables": ["F1_24.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "codemasters_f1_udp",
+      "udp_port": 20777,
+      "seed_always": false,
+      "default_profile": {
+        "name": "F1 24 (360°)",
+        "max_angle_deg": 360.0,
+        "in_game_steer_lock_deg": 360.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "f1_23",
+      "title": "F1 23",
+      "short_title": "F1 23",
+      "steam_app_id": 2108330,
+      "install_folder": "F1 23",
+      "executables": ["F1_23.exe", "F1_23_trial.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "codemasters_f1_udp",
+      "udp_port": 20777,
+      "seed_always": false,
+      "default_profile": {
+        "name": "F1 23 (360°)",
+        "max_angle_deg": 360.0,
+        "in_game_steer_lock_deg": 360.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "beamng_drive",
+      "title": "BeamNG.drive",
+      "short_title": "BeamNG",
+      "steam_app_id": 284160,
+      "install_folder": "BeamNG.drive",
+      "executables": ["BeamNG.drive.x64.exe", "BeamNG.drive.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "outgauge_udp",
+      "udp_port": 4444,
+      "seed_always": false,
+      "default_profile": {
+        "name": "BeamNG.drive (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "ets2",
+      "title": "Euro Truck Simulator 2",
+      "short_title": "ETS2",
+      "steam_app_id": 227300,
+      "install_folder": "Euro Truck Simulator 2",
+      "executables": ["eurotrucks2.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "ETS2 (720°)",
+        "max_angle_deg": 720.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "ats",
+      "title": "American Truck Simulator",
+      "short_title": "ATS",
+      "steam_app_id": 270880,
+      "install_folder": "American Truck Simulator",
+      "executables": ["amtrucks.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "ATS (720°)",
+        "max_angle_deg": 720.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "dirt_rally_2",
+      "title": "DiRT Rally 2.0",
+      "short_title": "DiRT 2.0",
+      "steam_app_id": 690790,
+      "install_folder": "DiRT Rally 2.0",
+      "executables": ["dirtrally2.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "DiRT Rally 2.0 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "ea_wrc",
+      "title": "EA SPORTS WRC",
+      "short_title": "EA WRC",
+      "steam_app_id": 1849250,
+      "install_folder": "EA SPORTS WRC",
+      "executables": ["WRC.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "EA WRC (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "le_mans_ultimate",
+      "title": "Le Mans Ultimate",
+      "short_title": "LMU",
+      "steam_app_id": 2399420,
+      "install_folder": "Le Mans Ultimate",
+      "executables": ["Le Mans Ultimate.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Le Mans Ultimate (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "raceroom",
+      "title": "RaceRoom Racing Experience",
+      "short_title": "RaceRoom",
+      "steam_app_id": 211500,
+      "install_folder": "raceroom racing experience",
+      "executables": ["RRRE64.exe", "RRRE.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "RaceRoom (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "rfactor_2",
+      "title": "rFactor 2",
+      "short_title": "rF2",
+      "steam_app_id": 365960,
+      "install_folder": "rFactor 2",
+      "executables": ["rFactor2.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "rFactor 2 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 900.0,
+        "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "forza_horizon_5",
+      "title": "Forza Horizon 5",
+      "short_title": "FH5",
+      "steam_app_id": 1551360,
+      "install_folder": "ForzaHorizon5",
+      "executables": ["ForzaHorizon5.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Forza Horizon 5 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    }
+  ]
+}

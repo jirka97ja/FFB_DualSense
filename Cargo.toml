@@ -1,0 +1,49 @@
+[package]
+name = "dualsense-ffb-studio"
+version = "2.8.0"
+edition = "2021"
+authors = ["DualSense FFB Studio"]
+description = "Custom Force Feedback Wheel & Telemetry Software v2 for Sony DualSense on Windows"
+default-run = "dualsense-ffb-studio"
+
+[[bin]]
+name = "dualsense-ffb-studio"
+path = "src/main.rs"
+
+[[bin]]
+name = "dualsense-ffb-setup"
+path = "src/bin/setup.rs"
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+egui = "0.29"
+hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+directories = "5.0"
+ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
+flate2 = "1.0"
+
+[build-dependencies]
+flate2 = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+mslnk = "0.1.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+libloading = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

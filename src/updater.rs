@@ -161,7 +161,12 @@ fn fetch_github_release_for_repo(
         .map_err(|e| format!("Neplatná odpověď GitHub API: {e}"))?;
 
     let clean_ver = rel.tag_name.trim_start_matches('v').to_string();
-    let asset = rel
+    if !is_version_newer(&clean_ver, CURRENT_APP_VERSION) {
+        return Ok(None);
+    }
+
+    let body_text = rel.body.unwrap_or_default();
+    let asset_url = rel
         .assets
         .iter()
         .find(|a| {
@@ -173,13 +178,32 @@ fn fetch_github_release_for_repo(
                 .iter()
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         })
-        .ok_or_else(|| "V nejnovějším GitHub Release chybí přiložený .exe instalátor.".to_string())?;
+        .map(|a| a.browser_download_url.clone())
+        .or_else(|| extract_exe_url_from_text(&body_text))
+        .unwrap_or_else(|| {
+            format!(
+                "https://github.com/{owner}/{repo}/raw/releases-bin/DualSenseFFB_v{clean_ver}_Setup.exe"
+            )
+        });
 
-    Ok(Some((
-        clean_ver,
-        rel.body.unwrap_or_default(),
-        asset.browser_download_url.clone(),
-    )))
+    Ok(Some((clean_ver, body_text, asset_url)))
+}
+
+pub fn extract_exe_url_from_text(text: &str) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'')
+    }) {
+        let t = token.trim_end_matches(&['.', ',', ';'][..]);
+        if t.starts_with("https://") && t.to_ascii_lowercase().ends_with(".exe") {
+            candidates.push(t.to_string());
+        }
+    }
+    candidates
+        .iter()
+        .find(|u| u.to_ascii_lowercase().contains("setup"))
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
 }
 
 fn fetch_custom_manifest(url: &str) -> Result<Option<(String, String, String)>, String> {
@@ -321,6 +345,15 @@ mod tests {
         assert_eq!(
             parse_github_owner_repo("https://example.com/manifest.json"),
             None
+        );
+    }
+
+    #[test]
+    fn test_extract_exe_url_from_release_body_fallback() {
+        let md = "Stažení instalátoru: [DualSenseFFB_v2.8.1_Setup.exe](https://github.com/jirka97ja/FFB_DualSense/raw/releases-bin/DualSenseFFB_v2.8.1_Setup.exe)";
+        assert_eq!(
+            extract_exe_url_from_text(md),
+            Some("https://github.com/jirka97ja/FFB_DualSense/raw/releases-bin/DualSenseFFB_v2.8.1_Setup.exe".to_string())
         );
     }
 }

@@ -198,6 +198,7 @@ impl SetupWizardApp {
         }
         thread::spawn(move || {
             terminate_running_studio_instances();
+            let _ = driver_installer::disable_hidhide_cloak_current_proc();
             remove_shortcuts();
             remove_uninstaller_from_registry();
             let _ = fs::remove_file(target_dir.join(APP_EXE_NAME));

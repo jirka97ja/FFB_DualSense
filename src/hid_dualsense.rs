@@ -568,6 +568,11 @@ impl DualSenseUsbManager {
         self.device.is_some()
     }
 
+    pub fn disconnect(&mut self) {
+        self.device = None;
+        self.last_sent_frame = None;
+    }
+
     /// Pokusí se najít a otevřít DualSense přes USB
     pub fn try_connect(&mut self) -> bool {
         if self.device.is_some() {

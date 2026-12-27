@@ -24,7 +24,6 @@ pub mod virtual_wheel;
 pub mod vjoy_ffb;
 
 use hid_dualsense::DualSenseUsbManager;
-use hidhide::HidHideGuard;
 use std::sync::Arc;
 use ui_app::DualSenseFfbApp;
 
@@ -33,13 +32,11 @@ const APP_ICON_64_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 fn install_safety_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
-        // Záchranná brzda při neočekávaném pádu: okamžitě uvolní triggery na 0 % a odemkne HidHide!
+        // Záchranná brzda při neočekávaném pádu: okamžitě uvolní triggery i motůrky na 0 %!
         let mut ds = DualSenseUsbManager::new();
         if ds.try_connect() {
             ds.send_emergency_zero();
         }
-        let mut hh = HidHideGuard::new();
-        hh.disable_cloak();
         default_hook(panic_info);
     }));
 }

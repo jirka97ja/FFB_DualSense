@@ -220,7 +220,7 @@ fn run_realtime_loop(
     let mut game_info = scan_acc_installation();
     let mut quickdrive_info = scan_quickdrive_installation();
     let (mut detected_running_game, mut acc_running) = catalog.detect_running_game();
-    let mut proc_scan_timer = 1.5_f32;
+    let mut proc_scan_timer = 0.5_f32;
     let mut notice_msg: Option<String> = None;
 
     // Automatické zapnutí telemetrie v ACC (broadcasting.json), pokud je ACC nainstalované
@@ -267,6 +267,7 @@ fn run_realtime_loop(
     let mut last_tick = Instant::now();
     let mut smoothed_hz = 250.0_f32;
     let mut was_ds_connected = false;
+    let mut auto_cloak_verified_for_session = false;
 
     while running.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -343,14 +344,21 @@ fn run_realtime_loop(
                 }
                 EngineCommand::SetHidHideCloak(enable) => {
                     if enable {
-                        if let Err(e) =
-                            hidhide.enable_dualsense_cloak(ds_usb.device_path.as_deref())
-                        {
-                            notice_msg = Some(format!("HidHide: {e}"));
-                        } else {
-                            notice_msg =
-                                Some("HidHide: Fyzický DualSense skryt před hrami.".to_string());
+                        auto_cloak_verified_for_session = true;
+                        let dev_path = ds_usb.device_path.clone();
+                        ds_usb.disconnect();
+                        match hidhide.enable_dualsense_cloak(dev_path.as_deref(), true) {
+                            Ok(()) => {
+                                notice_msg = Some(
+                                    "HidHide: Fyzický DualSense skryt před hrami i Steamem."
+                                        .to_string(),
+                                );
+                            }
+                            Err(e) => {
+                                notice_msg = Some(format!("HidHide: {e}"));
+                            }
                         }
+                        reconnect_timer = 0.25;
                     } else {
                         hidhide.disable_cloak();
                         notice_msg = Some("HidHide: Skrytí DualSense vypnuto.".to_string());
@@ -391,16 +399,15 @@ fn run_realtime_loop(
                 EngineCommand::ShutdownSafe => {
                     mouse_kb.release_all_if_needed();
                     ds_usb.send_emergency_zero();
-                    hidhide.disable_cloak();
                     return;
                 }
             }
         }
 
-        // 2. Jediný lehký průchod detekce všech her z parametrického katalogu (každých 1.5 s)
+        // 2. Jediný lehký průchod detekce všech her z parametrického katalogu (každých 0.5 s)
         proc_scan_timer -= dt;
         if proc_scan_timer <= 0.0 {
-            proc_scan_timer = 1.5;
+            proc_scan_timer = 0.5;
             let (det, acc_run) = catalog.detect_running_game();
             detected_running_game = det;
             acc_running = acc_run;
@@ -448,19 +455,27 @@ fn run_realtime_loop(
             .map(|g| g.id.eq_ignore_ascii_case(&active_def.id))
             .unwrap_or(false);
 
-        // 3. Připojení a čtení USB DualSense
+        // 3. Připojení a čtení USB DualSense + automatická kontrola skrytí daného USB portu v HidHide
         if !ds_usb.is_connected() {
             reconnect_timer -= dt;
             if reconnect_timer <= 0.0 {
                 reconnect_timer = 1.0;
                 if ds_usb.try_connect() {
                     sphere.reset_timestamp();
-                    if cfg.system.auto_hidhide_cloak
-                        && hidhide.is_installed
-                        && !hidhide.is_cloaking_active
-                    {
-                        let _ = hidhide.enable_dualsense_cloak(ds_usb.device_path.as_deref());
+                }
+            }
+        }
+
+        if ds_usb.is_connected() && !auto_cloak_verified_for_session {
+            auto_cloak_verified_for_session = true;
+            if cfg.system.auto_hidhide_cloak && hidhide.is_installed {
+                let dev_path = ds_usb.device_path.clone();
+                if !hidhide.verify_device_protected(dev_path.as_deref()) {
+                    ds_usb.disconnect();
+                    if let Err(e) = hidhide.enable_dualsense_cloak(dev_path.as_deref(), false) {
+                        notice_msg = Some(format!("HidHide: {e}"));
                     }
+                    reconnect_timer = 0.25;
                 }
             }
         }
@@ -471,6 +486,7 @@ fn run_realtime_loop(
         } else if !ds_usb.is_connected() && was_ds_connected {
             current_ds_state = DualSenseInputState::default();
             was_ds_connected = false;
+            auto_cloak_verified_for_session = false;
         }
 
         let vjoy_ffb_snap = read_vjoy_ffb_snapshot();
@@ -880,5 +896,4 @@ fn run_realtime_loop(
 
     mouse_kb.release_all_if_needed();
     ds_usb.send_emergency_zero();
-    hidhide.disable_cloak();
 }

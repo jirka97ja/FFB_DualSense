@@ -1,6 +1,6 @@
 [package]
 name = "dualsense-ffb-studio"
-version = "2.8.0"
+version = "2.8.1"
 edition = "2021"
 authors = ["DualSense FFB Studio"]
 description = "Custom Force Feedback Wheel & Telemetry Software v2 for Sony DualSense on Windows"

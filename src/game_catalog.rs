@@ -9,11 +9,11 @@ const BUILTIN_GAMES_JSON: &str = include_str!("../assets/games_builtin.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum VJoyAxisLayout {
-    /// Standardní 16-bit DirectInput závodní volant (X = řízení, Y = plyn R2, Rz = brzda L2)
+    /// Standardní 16-bit DirectInput závodní volant bez skrolování menu (X = řízení, Y/Rx/Ry = 16384 střed, Z = brzda L2, Rz = plyn R2)
     #[default]
     #[serde(rename = "directinput_wheel")]
     DirectInputWheel,
-    /// Godot 4 / SDL GameControllerDB rozložení (X = řízení, Y = 16384 střed, Z = brzda L2, Rz = plyn R2)
+    /// Godot 4 / SDL GameControllerDB rozložení (X = řízení, Y/Rx/Ry = 16384 střed, Z = brzda L2, Rz = plyn R2, tlačítka b0..b16)
     #[serde(rename = "godot_sdl_triggers")]
     GodotSdlTriggers,
     /// Záložní nativní emulace Myš + Klávesnice

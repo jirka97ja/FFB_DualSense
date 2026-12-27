@@ -555,8 +555,9 @@ pub fn merge_sdl_gamecontrollerconfig(existing: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// Nastaví `SDL_GAMECONTROLLERCONFIG` pro aktuální proces i do uživatelského prostředí Windows (`HKCU\Environment`),
-/// aby Godot 4 (`Quickdrive.exe`) četl 16-bitové analogové pedály `L2` (`a2`) a `R2` (`a5`) na `vJoy Device`.
+/// Nastaví `SDL_GAMECONTROLLERCONFIG` a `SDL_JOYSTICK_HIDAPI_PS5=0` pro aktuální proces i do `HKCU\Environment`,
+/// aby Godot 4 (`Quickdrive.exe`) četl výhradně 16-bitové analogové pedály `L2` (`a2`) a `R2` (`a5`) na `vJoy Device`
+/// a nepřebíral přímý přístup k fyzickému PS5 DualSense přes interní SDL HIDAPI driver.
 pub fn ensure_vjoy_sdl_analog_triggers_env() -> String {
     #[cfg(windows)]
     {
@@ -566,9 +567,24 @@ pub fn ensure_vjoy_sdl_analog_triggers_env() -> String {
             .or_else(|| std::env::var("SDL_GAMECONTROLLERCONFIG").ok());
         let merged = merge_sdl_gamecontrollerconfig(base.as_deref());
         std::env::set_var("SDL_GAMECONTROLLERCONFIG", &merged);
+        std::env::set_var("SDL_JOYSTICK_HIDAPI_PS5", "0");
+        std::env::set_var("SDL_JOYSTICK_HIDAPI_PS4", "0");
 
+        let mut changed = false;
         if reg_existing.as_deref() != Some(merged.as_str()) {
-            write_hkcu_env_var_and_broadcast("SDL_GAMECONTROLLERCONFIG", &merged);
+            write_hkcu_env_var_raw("SDL_GAMECONTROLLERCONFIG", &merged);
+            changed = true;
+        }
+        if read_hkcu_env_var("SDL_JOYSTICK_HIDAPI_PS5").as_deref() != Some("0") {
+            write_hkcu_env_var_raw("SDL_JOYSTICK_HIDAPI_PS5", "0");
+            changed = true;
+        }
+        if read_hkcu_env_var("SDL_JOYSTICK_HIDAPI_PS4").as_deref() != Some("0") {
+            write_hkcu_env_var_raw("SDL_JOYSTICK_HIDAPI_PS4", "0");
+            changed = true;
+        }
+        if changed {
+            broadcast_env_change();
         }
         merged
     }
@@ -577,6 +593,8 @@ pub fn ensure_vjoy_sdl_analog_triggers_env() -> String {
         let existing = std::env::var("SDL_GAMECONTROLLERCONFIG").ok();
         let merged = merge_sdl_gamecontrollerconfig(existing.as_deref());
         std::env::set_var("SDL_GAMECONTROLLERCONFIG", &merged);
+        std::env::set_var("SDL_JOYSTICK_HIDAPI_PS5", "0");
+        std::env::set_var("SDL_JOYSTICK_HIDAPI_PS4", "0");
         merged
     }
 }
@@ -621,12 +639,9 @@ fn read_hkcu_env_var(name: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn write_hkcu_env_var_and_broadcast(name: &str, value: &str) {
+fn write_hkcu_env_var_raw(name: &str, value: &str) {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
     };
 
     unsafe {
@@ -651,19 +666,28 @@ fn write_hkcu_env_var_and_broadcast(name: &str, value: &str) {
                 (val_wide.len() * 2) as u32,
             );
             RegCloseKey(hkey);
-
-            let env_param: Vec<u16> = "Environment\0".encode_utf16().collect();
-            let mut result: usize = 0;
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                0,
-                env_param.as_ptr() as isize,
-                SMTO_ABORTIFHUNG,
-                120,
-                &mut result,
-            );
         }
+    }
+}
+
+#[cfg(windows)]
+fn broadcast_env_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+
+    unsafe {
+        let env_param: Vec<u16> = "Environment\0".encode_utf16().collect();
+        let mut result: usize = 0;
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            env_param.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            120,
+            &mut result,
+        );
     }
 }
 

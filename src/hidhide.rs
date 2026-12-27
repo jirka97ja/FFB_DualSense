@@ -1,7 +1,16 @@
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use crate::driver_installer::{
+    apply_hidhide_cloak_current_proc, disable_hidhide_cloak_current_proc,
+    elevate_self_for_hidhide_cloak, find_hidhide_cli_exe, query_hidhide_live_state,
+};
+#[cfg(test)]
+use crate::driver_installer::{
+    convert_hid_path_to_instance_id, extract_dualsense_instance_ids_from_text,
+};
+use std::path::PathBuf;
 
-/// Správce HidHide Input Firewallu proti duplikaci fyzického DualSense ve hrách (ACC / Steam)
+/// Správce HidHide Input Firewallu proti duplikaci fyzického DualSense ve hrách (ACC / AMS2 / Quickdrive / Steam)
+/// Poznámka: HidHide záměrně NEVYPÍNÁME při zavření aplikace (žádné `--cloak-off` v `Drop`),
+/// aby běžící `steam.exe` při příštím startu PC neuchvátil otevřený handle na DualSense ještě před spuštěním aplikace.
 pub struct HidHideGuard {
     cli_path: Option<PathBuf>,
     pub is_installed: bool,
@@ -11,125 +20,121 @@ pub struct HidHideGuard {
 
 impl HidHideGuard {
     pub fn new() -> Self {
-        let cli_path = Self::find_hidhide_cli();
-        let is_installed = cli_path.is_some();
-        let status_message = if is_installed {
-            "HidHide nalezen – připraven skrýt fyzický DualSense před hrou.".to_string()
-        } else {
-            "HidHide nenalezen – nainstaluj HidHide pro 100% zamezení duplikace vstupů.".to_string()
-        };
-
-        Self {
-            cli_path,
-            is_installed,
+        let mut s = Self {
+            cli_path: None,
+            is_installed: false,
             is_cloaking_active: false,
-            status_message,
-        }
+            status_message: String::new(),
+        };
+        s.refresh_installation_status();
+        s
     }
 
     pub fn find_hidhide_cli() -> Option<PathBuf> {
-        let candidates = [
-            r"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe",
-            r"C:\Program Files\Nefarius Software Solutions\HidHide\HidHideCLI.exe",
-        ];
-        for c in candidates {
-            let p = PathBuf::from(c);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-        None
+        find_hidhide_cli_exe()
     }
 
     pub fn refresh_installation_status(&mut self) {
-        self.cli_path = Self::find_hidhide_cli();
+        self.cli_path = find_hidhide_cli_exe();
         self.is_installed = self.cli_path.is_some();
+        if self.is_installed {
+            let curr_exe = std::env::current_exe().ok();
+            if let Some(st) = query_hidhide_live_state(curr_exe.as_deref(), None) {
+                self.is_cloaking_active = st.is_fully_protected();
+            } else {
+                self.is_cloaking_active = false;
+            }
+            self.status_message = if self.is_cloaking_active {
+                "Aktivní: Fyzický DualSense je trvale skrytý před hrami i Steamem (0% duplikace)."
+                    .to_string()
+            } else {
+                "HidHide nalezen – připraven skrýt fyzický DualSense před hrou.".to_string()
+            };
+        } else {
+            self.is_cloaking_active = false;
+            self.status_message =
+                "HidHide nenalezen – nainstaluj HidHide pro 100% zamezení duplikace vstupů."
+                    .to_string();
+        }
     }
 
-    /// Přidá naši `.exe` na whitelist HidHide a zapne skrytí fyzického DualSense před ostatními procesy
-    pub fn enable_dualsense_cloak(&mut self, hid_device_path: Option<&str>) -> Result<(), String> {
-        let Some(ref cli) = self.cli_path else {
+    /// Ověří, že je aktuálně připojený USB port DualSense skutečně zapsaný v HidHide, aplikace na whitelistu a `--cloak-on` zapnutý
+    pub fn verify_device_protected(&mut self, hid_device_path: Option<&str>) -> bool {
+        if !self.is_installed {
+            self.is_cloaking_active = false;
+            return false;
+        }
+        let curr_exe = std::env::current_exe().ok();
+        let protected = query_hidhide_live_state(curr_exe.as_deref(), hid_device_path)
+            .map(|st| st.is_fully_protected())
+            .unwrap_or(false);
+        self.is_cloaking_active = protected;
+        if protected {
+            self.status_message =
+                "Aktivní: Fyzický DualSense je trvale skrytý před hrami i Steamem (0% duplikace)."
+                    .to_string();
+        }
+        protected
+    }
+
+    /// Přidá naši `.exe` na whitelist HidHide, skryje HID i USB kontejner DualSense a v případě nového skrytí
+    /// jednorázově restartuje PnP uzel (`pnputil /restart-device`), aby běžící `steam.exe` pustil starý otevřený handle.
+    pub fn enable_dualsense_cloak(
+        &mut self,
+        hid_device_path: Option<&str>,
+        force_steam_handle_refresh: bool,
+    ) -> Result<(), String> {
+        if !self.is_installed {
             return Err("HidHideCLI.exe není nainstalován.".to_string());
-        };
+        }
 
-        // 1. Whitelist naší vlastní binárky, abychom nepřestali vidět ovladač my sami!
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_str) = exe_path.to_str() {
-                let _ = run_cli_silent(cli, &["--app-reg", exe_str]);
+        let curr_exe = std::env::current_exe().ok();
+        let before =
+            query_hidhide_live_state(curr_exe.as_deref(), hid_device_path).unwrap_or_default();
+        if !force_steam_handle_refresh && before.is_fully_protected() {
+            self.is_cloaking_active = true;
+            self.status_message =
+                "Aktivní: Fyzický DualSense je trvale skrytý před hrami i Steamem (0% duplikace)."
+                    .to_string();
+            return Ok(());
+        }
+
+        let cli_res =
+            apply_hidhide_cloak_current_proc(curr_exe.as_deref(), hid_device_path, false);
+
+        let need_pnp_handle_drop =
+            force_steam_handle_refresh || !before.cloak_on || !before.dualsense_hidden;
+        if need_pnp_handle_drop || cli_res.is_err() {
+            let elev_res = elevate_self_for_hidhide_cloak(true, hid_device_path);
+            let now_protected = query_hidhide_live_state(curr_exe.as_deref(), hid_device_path)
+                .map(|st| st.is_fully_protected())
+                .unwrap_or(false);
+            if !now_protected {
+                if let Err(e) = cli_res {
+                    return Err(e);
+                }
+                if let Err(e) = elev_res {
+                    return Err(e);
+                }
             }
         }
 
-        // 2. Povolení režimu whitelistu (ne-invazivní filtr)
-        let _ = run_cli_silent(cli, &["--inv-off"]);
-
-        // 3. Pokud známe instanci DualSense, zaregistrujeme ji ke skrytí
-        if let Some(dev_path) = hid_device_path {
-            if let Some(instance_id) = convert_hid_path_to_instance_id(dev_path) {
-                let _ = run_cli_silent(cli, &["--dev-gaming", &instance_id]);
-                let _ = run_cli_silent(cli, &["--dev-hide", &instance_id]);
-            }
-        }
-
-        // 4. Aktivace filtrování
-        run_cli_silent(cli, &["--cloak-on"])?;
         self.is_cloaking_active = true;
         self.status_message =
-            "Aktivní: Fyzický DualSense je skrytý před ACC/Steamem (0% duplikace).".to_string();
+            "Aktivní: Fyzický DualSense je trvale skrytý před hrami i Steamem (0% duplikace)."
+                .to_string();
         Ok(())
     }
 
-    /// Bezpečně vypne skrytí ovladače (při ukončení programu nebo vypnutí přepínače)
+    /// Vypne skrytí ovladače (pouze na výslovné přání uživatele přepínačem v Nastavení nebo při odinstalaci)
     pub fn disable_cloak(&mut self) {
-        if let Some(ref cli) = self.cli_path {
-            let _ = run_cli_silent(cli, &["--cloak-off"]);
+        if self.is_installed && disable_hidhide_cloak_current_proc().is_err() {
+            let _ = elevate_self_for_hidhide_cloak(false, None);
         }
         self.is_cloaking_active = false;
         if self.is_installed {
             self.status_message = "HidHide připraven (skrytí momentálně vypnuto).".to_string();
         }
-    }
-}
-
-impl Drop for HidHideGuard {
-    fn drop(&mut self) {
-        if self.is_cloaking_active {
-            self.disable_cloak();
-        }
-    }
-}
-
-/// Převede Windows HID cestu `\\?\hid#vid_054c&pid_0ce6...#{guid}` na Device Instance ID `HID\VID_054C&PID_0CE6...`
-pub fn convert_hid_path_to_instance_id(hid_path: &str) -> Option<String> {
-    let trimmed = hid_path
-        .trim_start_matches(r"\\?\")
-        .trim_start_matches(r"\\.\");
-    let without_guid = if let Some(idx) = trimmed.rfind("#{") {
-        &trimmed[..idx]
-    } else {
-        trimmed
-    };
-    let converted = without_guid.replace('#', "\\").to_ascii_uppercase();
-    if converted.contains("VID_054C") {
-        Some(converted)
-    } else {
-        None
-    }
-}
-
-fn run_cli_silent(cli: &Path, args: &[&str]) -> Result<(), String> {
-    let mut cmd = Command::new(cli);
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let status = cmd.status().map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("HidHideCLI skončil s kódem {:?}", status.code()))
     }
 }
 
@@ -143,5 +148,28 @@ mod tests {
             r"\\?\hid#vid_054c&pid_0ce6&mi_03#8&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         let inst = convert_hid_path_to_instance_id(sample).unwrap();
         assert_eq!(inst, r"HID\VID_054C&PID_0CE6&MI_03\8&1A2B3C4D&0&0000");
+    }
+
+    #[test]
+    fn test_extract_dualsense_hid_and_usb_instances_from_dev_gaming_json() {
+        let sample_json = r#"[
+          {
+            "friendlyName": "Wireless Controller",
+            "devices": [
+              {
+                "deviceInstancePath": "HID\\VID_054C&PID_0CE6&MI_03\\7&2B8E1122&0&0000",
+                "baseContainerDeviceInstancePath": "USB\\VID_054C&PID_0CE6\\5&11223344&0&2"
+              }
+            ]
+          }
+        ]"#;
+        let ids = extract_dualsense_instance_ids_from_text(sample_json);
+        assert_eq!(
+            ids,
+            vec![
+                r"HID\VID_054C&PID_0CE6&MI_03\7&2B8E1122&0&0000".to_string(),
+                r"USB\VID_054C&PID_0CE6\5&11223344&0&2".to_string(),
+            ]
+        );
     }
 }

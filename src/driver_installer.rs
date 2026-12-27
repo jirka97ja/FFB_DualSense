@@ -2,6 +2,7 @@ use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::thread;
@@ -22,6 +23,19 @@ pub enum DriverInstallProgress {
 impl Default for DriverInstallProgress {
     fn default() -> Self {
         Self::Idle
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HidHideLiveState {
+    pub cloak_on: bool,
+    pub app_whitelisted: bool,
+    pub dualsense_hidden: bool,
+}
+
+impl HidHideLiveState {
+    pub fn is_fully_protected(&self) -> bool {
+        self.cloak_on && self.app_whitelisted && self.dualsense_hidden
     }
 }
 
@@ -70,6 +84,190 @@ pub fn find_hidhide_cli_exe() -> Option<PathBuf> {
 
 pub fn is_hidhide_cli_present() -> bool {
     find_hidhide_cli_exe().is_some()
+}
+
+/// Převede Windows HID cestu `\\?\hid#vid_054c&pid_0ce6...#{guid}` na Device Instance ID `HID\VID_054C&PID_0CE6...`
+pub fn convert_hid_path_to_instance_id(hid_path: &str) -> Option<String> {
+    let trimmed = hid_path
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .trim_start_matches(r"\\.\");
+    let without_guid = if let Some(idx) = trimmed.rfind("#{") {
+        &trimmed[..idx]
+    } else {
+        trimmed
+    };
+    let converted = without_guid.replace('#', "\\").to_ascii_uppercase();
+    if converted.contains("VID_054C") {
+        Some(converted)
+    } else {
+        None
+    }
+}
+
+/// Vytáhne všechny `HID\VID_054C...` a `USB\VID_054C...` (DualSense `0CE6` i DualSense Edge `0DF2`)
+/// cesty z výstupu `HidHideCLI.exe --dev-gaming` (JSON) nebo `--dev-list`.
+pub fn extract_dualsense_instance_ids_from_text(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in raw.split('"') {
+        let unescaped = token.replace("\\\\", "\\").trim().to_string();
+        let upper = unescaped.to_ascii_uppercase();
+        let is_sony_ds = upper.contains("VID_054C")
+            && (upper.contains("PID_0CE6") || upper.contains("PID_0DF2"));
+        let is_instance = upper.starts_with("HID\\") || upper.starts_with("USB\\");
+        if is_sony_ds && is_instance && !out.iter().any(|e| e.eq_ignore_ascii_case(&upper)) {
+            out.push(upper);
+        }
+    }
+    out
+}
+
+fn run_cmd_capture_silent(exe: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lower = stderr.to_ascii_lowercase();
+        if stderr.contains("0x0005") || lower.contains("access is denied") {
+            Err(
+                "Zavři prosím okno HidHide Configuration Client (blokuje přístup k HidHide)."
+                    .to_string(),
+            )
+        } else {
+            Err(format!("Kód {:?}: {}", output.status.code(), stderr.trim()))
+        }
+    }
+}
+
+/// Ověří skutečný stav HidHide (`--cloak-state`, `--app-list`, `--dev-list`) včetně konkrétního USB portu DualSense
+pub fn query_hidhide_live_state(
+    app_exe: Option<&Path>,
+    expected_hid_path: Option<&str>,
+) -> Option<HidHideLiveState> {
+    let cli = find_hidhide_cli_exe()?;
+    let cloak_out = run_cmd_capture_silent(&cli, &["--cloak-state"]).ok()?;
+    let dev_out = run_cmd_capture_silent(&cli, &["--dev-list"]).unwrap_or_default();
+    let app_out = run_cmd_capture_silent(&cli, &["--app-list"]).unwrap_or_default();
+
+    let cloak_on = cloak_out.to_ascii_lowercase().contains("cloak-on");
+    let dev_upper = dev_out.to_ascii_uppercase();
+    let dualsense_hidden = match expected_hid_path.and_then(convert_hid_path_to_instance_id) {
+        Some(exact_inst) => dev_upper.contains(&exact_inst),
+        None => dev_upper.contains("VID_054C"),
+    };
+    let app_whitelisted = match app_exe {
+        Some(exe) => {
+            let needle = exe.to_string_lossy().to_ascii_lowercase();
+            !needle.is_empty() && app_out.to_ascii_lowercase().contains(&needle)
+        }
+        None => !app_out.trim().is_empty(),
+    };
+
+    Some(HidHideLiveState {
+        cloak_on,
+        app_whitelisted,
+        dualsense_hidden,
+    })
+}
+
+/// Nastaví pravidla HidHide v aktuálním procesu (`--app-clean`, `--app-reg`, `--inv-off`, `--dev-hide` na HID i USB instanci DualSense, `--cloak-on`).
+/// Pokud `restart_pnp_as_admin == true` (v instalátoru nebo procesu se zvýšenými právy správce), jednorázově restartuje USB/HID uzel
+/// přes `pnputil.exe /restart-device`, aby běžící `steam.exe` okamžitě pustil starý otevřený handle na DualSense bez nutnosti vypojovat kabel!
+pub fn apply_hidhide_cloak_current_proc(
+    whitelist_app_exe: Option<&Path>,
+    hid_device_path: Option<&str>,
+    restart_pnp_as_admin: bool,
+) -> Result<HidHideLiveState, String> {
+    let cli =
+        find_hidhide_cli_exe().ok_or_else(|| "HidHideCLI.exe není nainstalován.".to_string())?;
+
+    let _ = run_cmd_capture_silent(&cli, &["--app-clean"]);
+
+    if let Some(app_exe) = whitelist_app_exe {
+        if let Some(exe_str) = app_exe.to_str() {
+            run_cmd_capture_silent(&cli, &["--app-reg", exe_str])?;
+        }
+    }
+
+    let _ = run_cmd_capture_silent(&cli, &["--inv-off"]);
+
+    let mut target_ids: Vec<String> = Vec::new();
+    if let Ok(gaming_json) = run_cmd_capture_silent(&cli, &["--dev-gaming"]) {
+        for id in extract_dualsense_instance_ids_from_text(&gaming_json) {
+            if !target_ids.iter().any(|e| e.eq_ignore_ascii_case(&id)) {
+                target_ids.push(id);
+            }
+        }
+    }
+    if let Some(dev_path) = hid_device_path {
+        if let Some(inst) = convert_hid_path_to_instance_id(dev_path) {
+            if !target_ids.iter().any(|e| e.eq_ignore_ascii_case(&inst)) {
+                target_ids.push(inst);
+            }
+        }
+    }
+
+    for id in &target_ids {
+        let _ = run_cmd_capture_silent(&cli, &["--dev-hide", id]);
+    }
+
+    run_cmd_capture_silent(&cli, &["--cloak-on"])?;
+
+    #[cfg(windows)]
+    if restart_pnp_as_admin && !target_ids.is_empty() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pnputil = Path::new(r"C:\Windows\System32\pnputil.exe");
+        if pnputil.exists() {
+            // Nejprve zkusíme USB kořenový kontejner (okamžitě odpojí Steam Input i DirectInput handle), jinak HID uzly
+            let mut restarted_usb = false;
+            for usb_id in target_ids.iter().filter(|id| id.starts_with("USB\\")) {
+                if let Ok(st) = Command::new(pnputil)
+                    .args(["/restart-device", usb_id])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                {
+                    if st.success() {
+                        restarted_usb = true;
+                    }
+                }
+            }
+            if !restarted_usb {
+                for hid_id in target_ids.iter().filter(|id| id.starts_with("HID\\")) {
+                    let _ = Command::new(pnputil)
+                        .args(["/restart-device", hid_id])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status();
+                }
+            }
+            thread::sleep(Duration::from_millis(350));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = restart_pnp_as_admin;
+
+    Ok(
+        query_hidhide_live_state(whitelist_app_exe, hid_device_path).unwrap_or(HidHideLiveState {
+            cloak_on: true,
+            app_whitelisted: true,
+            dualsense_hidden: !target_ids.is_empty(),
+        }),
+    )
+}
+
+pub fn disable_hidhide_cloak_current_proc() -> Result<(), String> {
+    let cli = find_hidhide_cli_exe().ok_or_else(|| "HidHideCLI.exe není nainstalován.".to_string())?;
+    run_cmd_capture_silent(&cli, &["--cloak-off"])?;
+    Ok(())
 }
 
 fn set_step(state: &Arc<Mutex<DriverInstallProgress>>, msg: impl Into<String>) {
@@ -195,7 +393,7 @@ pub fn run_direct_driver_install_as_admin(
 
         if let Some(vj) = vjoy_exe.filter(|p| p.exists()) {
             on_step("Instaluji ovladač virtuálního volantu vJoy...");
-            let _ = std::process::Command::new(vj)
+            let _ = Command::new(vj)
                 .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
@@ -204,27 +402,27 @@ pub fn run_direct_driver_install_as_admin(
         }
 
         if let Some(vjoy_cfg) = find_vjoy_config_exe() {
-            on_step("Konfiguruji vJoy Zařízení #1 (16-bit DirectInput FFB volant, 6 os, 24 tlačítek)...");
-            let _ = std::process::Command::new(&vjoy_cfg)
+            on_step("Konfiguruji vJoy Zařízení #1 (16-bit DirectInput FFB volant, 6 os, 24 tlačítek, 0 POV)...");
+            let _ = Command::new(&vjoy_cfg)
                 .args(["Enable", "on"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(450));
 
             let dev_str = vjoy_id.max(1).to_string();
-            let _ = std::process::Command::new(&vjoy_cfg)
+            let _ = Command::new(&vjoy_cfg)
                 .args([
-                    &dev_str, "-f", "-a", "X", "Y", "Z", "Rx", "Ry", "Rz", "-b", "24", "-e",
-                    "all",
+                    &dev_str, "-f", "-a", "X", "Y", "Z", "Rx", "Ry", "Rz", "-b", "24", "-p", "0",
+                    "-e", "all",
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(450));
         }
 
         if let Some(hh) = hidhide_exe.filter(|p| p.exists()) {
             on_step("Instaluji ovladač HidHide Input Firewall...");
-            let _ = std::process::Command::new(hh)
+            let _ = Command::new(hh)
                 .args(["/exenoui", "/qn", "REBOOT=ReallySuppress"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
@@ -232,7 +430,7 @@ pub fn run_direct_driver_install_as_admin(
             thread::sleep(Duration::from_millis(900));
 
             if !is_hidhide_cli_present() {
-                let _ = std::process::Command::new(hh)
+                let _ = Command::new(hh)
                     .args(["/passive", "REBOOT=ReallySuppress"])
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
@@ -240,19 +438,10 @@ pub fn run_direct_driver_install_as_admin(
             }
         }
 
-        if let (Some(cli), Some(app_exe)) = (find_hidhide_cli_exe(), whitelist_app_exe) {
-            if app_exe.exists() {
-                on_step("Registruji DualSense FFB Studio na whitelist HidHide...");
-                let exe_str = app_exe.to_string_lossy().to_string();
-                let _ = std::process::Command::new(&cli)
-                    .args(["--app-reg", &exe_str])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
-                let _ = std::process::Command::new(&cli)
-                    .arg("--inv-off")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
-            }
+        if is_hidhide_cli_present() {
+            on_step("Nastavuji HidHide ochranu proti duplikaci DualSense ve hrách a Steamu...");
+            let target_wl = whitelist_app_exe.filter(|p| p.exists());
+            let _ = apply_hidhide_cloak_current_proc(target_wl, None, true);
         }
 
         Ok(())
@@ -265,8 +454,38 @@ pub fn run_direct_driver_install_as_admin(
     }
 }
 
-/// Zpracuje interní argumenty `--elevated-driver-setup` při povýšení samotné binárky přes Win32 UAC (bez PowerShellu!)
+/// Zpracuje interní argumenty `--elevated-driver-setup` nebo `--elevated-hidhide-cloak` při povýšení samotné binárky přes Win32 UAC (bez PowerShellu!)
 pub fn try_handle_elevated_cli_args(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "--elevated-hidhide-cloak") {
+        let enable = !args.iter().any(|a| a == "--disable");
+        let mut dev_path: Option<String> = None;
+        let mut whitelist_exe: Option<PathBuf> = std::env::current_exe().ok();
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--dev-path" if i + 1 < args.len() => {
+                    dev_path = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--whitelist-exe" if i + 1 < args.len() => {
+                    whitelist_exe = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        let res = if enable {
+            apply_hidhide_cloak_current_proc(whitelist_exe.as_deref(), dev_path.as_deref(), true)
+                .map(|_| ())
+        } else {
+            disable_hidhide_cloak_current_proc()
+        };
+        return Some(if res.is_ok() { 0 } else { 1 });
+    }
+
     if !args.iter().any(|a| a == "--elevated-driver-setup") {
         return None;
     }
@@ -309,6 +528,40 @@ pub fn try_handle_elevated_cli_args(args: &[String]) -> Option<i32> {
     ) {
         Ok(()) => Some(0),
         Err(_) => Some(1),
+    }
+}
+
+/// Povýší naši vlastní binárku přes čisté Win32 UAC (`runas`) pro nastavení nebo vypnutí HidHide (0 % PowerShellu!)
+pub fn elevate_self_for_hidhide_cloak(
+    enable: bool,
+    hid_device_path: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let self_exe = std::env::current_exe()
+            .map_err(|e| format!("Nelze zjistit cestu k aplikaci: {e}"))?;
+        let mut parts = vec![
+            "--elevated-hidhide-cloak".to_string(),
+            if enable {
+                "--enable".to_string()
+            } else {
+                "--disable".to_string()
+            },
+            "--whitelist-exe".to_string(),
+            quote_win_arg(&self_exe.to_string_lossy()),
+        ];
+        if let Some(dp) = hid_device_path {
+            if !dp.trim().is_empty() {
+                parts.push("--dev-path".to_string());
+                parts.push(quote_win_arg(dp));
+            }
+        }
+        run_self_elevated_with_args(&self_exe, &parts)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (enable, hid_device_path);
+        Err("HidHide je dostupný pouze na Windows.".to_string())
     }
 }
 
@@ -383,6 +636,52 @@ fn quote_win_arg(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\\\""))
 }
 
+#[cfg(windows)]
+fn run_self_elevated_with_args(self_exe: &Path, parts: &[String]) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, WaitForSingleObject, INFINITE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file_w: Vec<u16> = format!("{}\0", self_exe.display()).encode_utf16().collect();
+    let params_w: Vec<u16> = format!("{}\0", parts.join(" ")).encode_utf16().collect();
+
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = core::mem::zeroed();
+        sei.cbSize = core::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = verb_w.as_ptr();
+        sei.lpFile = file_w.as_ptr();
+        sei.lpParameters = params_w.as_ptr();
+        sei.nShow = SW_HIDE;
+
+        if ShellExecuteExW(&mut sei) == 0 {
+            return Err(
+                "Potvrzení správce (UAC) bylo zrušeno – nastavení ovladače nebylo provedeno."
+                    .to_string(),
+            );
+        }
+
+        if !sei.hProcess.is_null() {
+            WaitForSingleObject(sei.hProcess, INFINITE);
+            let mut exit_code: u32 = 0;
+            let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            let _ = CloseHandle(sei.hProcess);
+            if exit_code != 0 && exit_code != 3010 {
+                return Err(format!(
+                    "Operace správce skončila s návratovým kódem {exit_code}."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn elevate_self_for_driver_setup(
     vjoy_exe: Option<&Path>,
     hidhide_exe: Option<&Path>,
@@ -391,15 +690,6 @@ fn elevate_self_for_driver_setup(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, WaitForSingleObject, INFINITE,
-        };
-        use windows_sys::Win32::UI::Shell::{
-            ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-
         let self_exe = std::env::current_exe()
             .map_err(|e| format!("Nelze zjistit cestu k aplikaci: {e}"))?;
 
@@ -421,39 +711,7 @@ fn elevate_self_for_driver_setup(
             parts.push(quote_win_arg(&wl.to_string_lossy()));
         }
 
-        let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
-        let file_w: Vec<u16> = format!("{}\0", self_exe.display()).encode_utf16().collect();
-        let params_w: Vec<u16> = format!("{}\0", parts.join(" ")).encode_utf16().collect();
-
-        unsafe {
-            let mut sei: SHELLEXECUTEINFOW = core::mem::zeroed();
-            sei.cbSize = core::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-            sei.lpVerb = verb_w.as_ptr();
-            sei.lpFile = file_w.as_ptr();
-            sei.lpParameters = params_w.as_ptr();
-            sei.nShow = SW_HIDE;
-
-            if ShellExecuteExW(&mut sei) == 0 {
-                return Err(
-                    "Potvrzení správce (UAC) bylo zrušeno – instalace ovladačů nebyla provedena."
-                        .to_string(),
-                );
-            }
-
-            if !sei.hProcess.is_null() {
-                WaitForSingleObject(sei.hProcess, INFINITE);
-                let mut exit_code: u32 = 0;
-                let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
-                let _ = CloseHandle(sei.hProcess);
-                if exit_code != 0 && exit_code != 3010 {
-                    return Err(format!(
-                        "Instalace ovladačů skončila s návratovým kódem {exit_code}."
-                    ));
-                }
-            }
-        }
-        Ok(())
+        run_self_elevated_with_args(&self_exe, &parts)
     }
     #[cfg(not(windows))]
     {

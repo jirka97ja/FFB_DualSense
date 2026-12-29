@@ -51,8 +51,8 @@
       "default_profile": {
         "name": "Automobilista 2 (540°)",
         "max_angle_deg": 540.0,
-        "in_game_steer_lock_deg": 900.0,
-        "scale_mode": "one_to_one"
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
       }
     },
     {
@@ -123,8 +123,8 @@
       "default_profile": {
         "name": "Project CARS 2 (540°)",
         "max_angle_deg": 540.0,
-        "in_game_steer_lock_deg": 900.0,
-        "scale_mode": "one_to_one"
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
       }
     },
     {
@@ -236,6 +236,24 @@
       }
     },
     {
+      "id": "dirt_4",
+      "title": "DiRT 4",
+      "short_title": "DiRT 4",
+      "steam_app_id": 421020,
+      "install_folder": "DiRT 4",
+      "executables": ["dirt4.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "DiRT 4 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
       "id": "ea_wrc",
       "title": "EA SPORTS WRC",
       "short_title": "EA WRC",
@@ -248,6 +266,96 @@
       "seed_always": false,
       "default_profile": {
         "name": "EA WRC (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "wrc_9",
+      "title": "WRC 9 FIA World Rally Championship",
+      "short_title": "WRC 9",
+      "steam_app_id": 1267540,
+      "install_folder": "WRC 9",
+      "executables": ["WRC9.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "WRC 9 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "wrc_10",
+      "title": "WRC 10 FIA World Rally Championship",
+      "short_title": "WRC 10",
+      "steam_app_id": 1462810,
+      "install_folder": "WRC 10",
+      "executables": ["WRC10.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "WRC 10 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "wrc_generations",
+      "title": "WRC Generations",
+      "short_title": "WRC Gen",
+      "steam_app_id": 1953520,
+      "install_folder": "WRC Generations",
+      "executables": ["WRCG.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "WRC Generations (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "wrc_8",
+      "title": "WRC 8 FIA World Rally Championship",
+      "short_title": "WRC 8",
+      "steam_app_id": 1004750,
+      "install_folder": "WRC 8 FIA World Rally Championship",
+      "executables": ["WRC8.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "WRC 8 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "wrc_7",
+      "title": "WRC 7 FIA World Rally Championship",
+      "short_title": "WRC 7",
+      "steam_app_id": 621830,
+      "install_folder": "WRC 7",
+      "executables": ["WRC7.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "WRC 7 (540°)",
         "max_angle_deg": 540.0,
         "in_game_steer_lock_deg": 540.0,
         "scale_mode": "full_lock"
@@ -305,6 +413,60 @@
         "max_angle_deg": 540.0,
         "in_game_steer_lock_deg": 900.0,
         "scale_mode": "one_to_one"
+      }
+    },
+    {
+      "id": "grid_legends",
+      "title": "GRID Legends",
+      "short_title": "GRID",
+      "steam_app_id": 1307710,
+      "install_folder": "GRID Legends",
+      "executables": ["GridLegends.exe", "GridLegends_Trial.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "GRID Legends (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "forza_motorsport",
+      "title": "Forza Motorsport",
+      "short_title": "FM",
+      "steam_app_id": 2440510,
+      "install_folder": "Forza Motorsport",
+      "executables": ["forza_gaming.desktop.x64_release_final.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Forza Motorsport (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
+      }
+    },
+    {
+      "id": "forza_horizon_4",
+      "title": "Forza Horizon 4",
+      "short_title": "FH4",
+      "steam_app_id": 1293830,
+      "install_folder": "ForzaHorizon4",
+      "executables": ["ForzaHorizon4.exe"],
+      "vjoy_layout": "directinput_wheel",
+      "telemetry_driver": "directinput_ffb",
+      "udp_port": null,
+      "seed_always": false,
+      "default_profile": {
+        "name": "Forza Horizon 4 (540°)",
+        "max_angle_deg": 540.0,
+        "in_game_steer_lock_deg": 540.0,
+        "scale_mode": "full_lock"
       }
     },
     {

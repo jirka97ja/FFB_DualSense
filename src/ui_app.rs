@@ -27,6 +27,7 @@ use crate::updater::{
     check_for_updates_blocking, check_for_updates_with_mode, download_installer_blocking,
     launch_installer_and_exit, UpdateCheckState, CURRENT_APP_VERSION,
 };
+use crate::virtual_wheel::BindHelperTarget;
 
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::sync::atomic::Ordering;
@@ -486,7 +487,7 @@ impl eframe::App for DualSenseFfbApp {
                             NavTab::Home => {
                                 self.render_tab_home(ui, &snap, &drv_progress, &pal, use_g2)
                             }
-                            NavTab::Wheel => self.render_tab_wheel(ui, &pal, use_g2),
+                            NavTab::Wheel => self.render_tab_wheel(ui, &snap, &pal, use_g2),
                             NavTab::PedalsHaptics => {
                                 self.render_tab_pedals_haptics(ui, &snap, &pal, use_g2)
                             }
@@ -1410,7 +1411,13 @@ impl DualSenseFfbApp {
     }
 
     // ==================== SEKCE 2: VOLANT ====================
-    fn render_tab_wheel(&mut self, ui: &mut egui::Ui, pal: &UiPalette, use_g2: CornerStyle) {
+    fn render_tab_wheel(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &SharedEngineSnapshot,
+        pal: &UiPalette,
+        use_g2: CornerStyle,
+    ) {
         let mut changed = false;
 
         clean_card(ui, pal, use_g2, |ui| {
@@ -1621,6 +1628,81 @@ impl DualSenseFfbApp {
                         pal,
                     );
                 });
+            });
+
+            ui.add_space(10.0);
+            draw_hairline(ui, pal);
+            ui.add_space(9.0);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Rychlé přiřazení os")
+                        .size(12.4)
+                        .color(pal.text_primary),
+                );
+                draw_help_tip(
+                    ui,
+                    "Klikni na osu, během 3.5 s klikni ve hře na políčko přiřazení (např. Steer Left / Throttle v Automobilista 2 nebo WRC 9) a aplikace sama čistě vyšle 100% pohyb osy.",
+                    pal,
+                );
+                if let Some(active_t) = snap.bind_helper.active_target {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if draw_g2_button(
+                            ui,
+                            "Zrušit",
+                            Vec2::new(58.0, 22.0),
+                            false,
+                            false,
+                            true,
+                            pal,
+                            use_g2,
+                        )
+                        .clicked()
+                        {
+                            self.engine.send(EngineCommand::CancelBindHelper);
+                        }
+                        ui.add_space(6.0);
+                        let status_txt = if snap.bind_helper.countdown_sec > 0.0 {
+                            format!(
+                                "Přepni do hry… {:.1} s",
+                                snap.bind_helper.countdown_sec
+                            )
+                        } else {
+                            format!("Vysílám {}", active_t.label_cz())
+                        };
+                        ui.label(RichText::new(status_txt).size(11.6).color(pal.accent));
+                    });
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.columns(4, |bcols| {
+                for (col_idx, (lbl, target)) in [
+                    ("Volant L", BindHelperTarget::SteerLeftAxis),
+                    ("Volant P", BindHelperTarget::SteerRightAxis),
+                    ("Plyn (Rz)", BindHelperTarget::ThrottleAxis),
+                    ("Brzda (Z)", BindHelperTarget::BrakeAxis),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let is_active = snap.bind_helper.active_target == Some(target);
+                    let w = bcols[col_idx].available_width();
+                    if draw_g2_button(
+                        &mut bcols[col_idx],
+                        lbl,
+                        Vec2::new(w, 26.0),
+                        false,
+                        is_active,
+                        true,
+                        pal,
+                        use_g2,
+                    )
+                    .clicked()
+                    {
+                        self.engine.send(EngineCommand::StartBindHelper(target));
+                    }
+                }
             });
         });
 
@@ -2661,6 +2743,33 @@ impl DualSenseFfbApp {
                                                 cfg_changed = true;
                                                 self.engine
                                                     .send(EngineCommand::SetHidHideCloak(cloak));
+                                            }
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Auto-nastavení volantu ve hrách (Beta)")
+                                            .size(12.2)
+                                            .color(pal.text_muted),
+                                    );
+                                    draw_help_tip(
+                                        ui,
+                                        "Automaticky přepne otevřené konfigurace (ACC, AC, DiRT, EA WRC) na Volant a chrání FFB-ověřené binární profily volantu (Automobilista 2, pCARS 2, WRC) před resetem na klávesnici.",
+                                        pal,
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if draw_pill_switch(
+                                                ui,
+                                                "sw_beta_auto_wheel",
+                                                &mut self.cfg.system.beta_auto_wheel_config,
+                                                pal,
+                                            ) {
+                                                cfg_changed = true;
                                             }
                                         },
                                     );

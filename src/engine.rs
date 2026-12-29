@@ -1,5 +1,9 @@
+use crate::auto_game_config::AutoGameWheelGuardian;
 use crate::config::{AppConfig, OutputBackendMode, SteeringScaleMode};
-use crate::game_catalog::{GameCatalog, GameDefinition, TelemetryDriverKind};
+use crate::game_catalog::{
+    CatalogScaleMode, DefaultProfileTemplate, GameCatalog, GameDefinition, TelemetryDriverKind,
+    VJoyAxisLayout,
+};
 use crate::haptics_mixer::{HapticsMixer, HapticsOutput};
 use crate::hid_dualsense::{DualSenseInputState, DualSenseOutputFrame, DualSenseUsbManager};
 use crate::hidhide::HidHideGuard;
@@ -215,6 +219,7 @@ fn run_realtime_loop(
     let mut outgauge_reader = OutGaugeTelemetryReader::new();
     let mut qd_synth = QuickdriveTelemetrySynthesizer::new();
     let mut demo_sim = DemoTelemetrySimulator::default();
+    let mut wheel_guardian = AutoGameWheelGuardian::new();
 
     let _ = ensure_vjoy_sdl_analog_triggers_env();
     let mut game_info = scan_acc_installation();
@@ -253,6 +258,15 @@ fn run_realtime_loop(
                 "ACC controls.json byl automaticky srovnán na 900° pro přesnou 1:1 synchronizaci volantu."
                     .to_string(),
             );
+        }
+    }
+
+    // Beta: Automatické přepnutí otevřených konfigurací her na Volant a obnova uložených FFB profilů z trezoru
+    if cfg.system.beta_auto_wheel_config {
+        let startup_running_id = detected_running_game.as_ref().map(|g| g.id.as_str());
+        let auto_notices = wheel_guardian.run_startup_maintenance(startup_running_id);
+        if let Some(last) = auto_notices.last() {
+            notice_msg = Some(last.clone());
         }
     }
 
@@ -437,16 +451,58 @@ fn run_realtime_loop(
             }
         }
 
-        // 100% automatické zobrazení spuštěné hry (`None` = "Nic právě nehraješ")
-        let displayed_game: Option<GameDefinition> = detected_running_game.clone();
+        let vjoy_ffb_snap = read_vjoy_ffb_snapshot();
+        let use_mouse_kb = cfg.mapping.output_mode == OutputBackendMode::MouseKeyboard;
+
+        if let Some(vault_msg) = wheel_guardian.tick(
+            detected_running_game.as_ref(),
+            vjoy_ffb_snap.packets_received,
+            cfg.system.beta_auto_wheel_config,
+            dt,
+        ) {
+            notice_msg = Some(vault_msg);
+        }
+
+        let selected_profile_def = cfg
+            .active_profile_game_id(&catalog)
+            .and_then(|id| catalog.by_id(&id).cloned());
+
+        // 100% automatické zobrazení spuštěné hry (`None` = "Nic právě nehraješ").
+        // Pokud na vJoy #1 aktivně tečou DirectInput FFB pakety i z hry, která zatím není v katalogu,
+        // okamžitě ji oživíme jako "Aktivní FFB hra", aby vždy fungovaly LEDky, vibrace i triggery!
+        let displayed_game: Option<GameDefinition> = detected_running_game.clone().or_else(|| {
+            if vjoy_ffb_snap.active_recently && !use_mouse_kb {
+                let inherited_layout = selected_profile_def
+                    .as_ref()
+                    .map(|d| d.vjoy_layout)
+                    .unwrap_or(VJoyAxisLayout::DirectInputWheel);
+                Some(GameDefinition {
+                    id: "generic_ffb".to_string(),
+                    title: "Aktivní FFB hra".to_string(),
+                    short_title: "FFB".to_string(),
+                    steam_app_id: None,
+                    install_folder: None,
+                    executables: Vec::new(),
+                    vjoy_layout: inherited_layout,
+                    telemetry_driver: TelemetryDriverKind::DirectInputFfb,
+                    udp_port: None,
+                    seed_always: false,
+                    default_profile: DefaultProfileTemplate {
+                        name: cfg.system.active_profile_name.clone(),
+                        max_angle_deg: cfg.steering.max_angle_deg,
+                        in_game_steer_lock_deg: cfg.steering.in_game_steer_lock_deg,
+                        scale_mode: CatalogScaleMode::FullLock,
+                    },
+                })
+            } else {
+                None
+            }
+        });
 
         // Když žádná hra neběží, výstupní mapování vJoy odpovídá zvolenému profilu v levé liště
         let active_def: GameDefinition = displayed_game
             .clone()
-            .or_else(|| {
-                cfg.active_profile_game_id(&catalog)
-                    .and_then(|id| catalog.by_id(&id).cloned())
-            })
+            .or(selected_profile_def)
             .or_else(|| catalog.by_id("acc").cloned())
             .unwrap_or_else(|| catalog.games[0].clone());
 
@@ -488,9 +544,6 @@ fn run_realtime_loop(
             was_ds_connected = false;
             auto_cloak_verified_for_session = false;
         }
-
-        let vjoy_ffb_snap = read_vjoy_ffb_snapshot();
-        let use_mouse_kb = cfg.mapping.output_mode == OutputBackendMode::MouseKeyboard;
 
         // Uvolnění neaktivních SHM / UDP socketů, jakmile daný ovladač telemetrie neběží
         if active_def.telemetry_driver != TelemetryDriverKind::MadnessShm || !active_game_is_running

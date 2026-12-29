@@ -1,0 +1,72 @@
+name: Build & Publish Windows Release (.exe Assets)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (např. v2.8.2)'
+        required: true
+        default: 'v2.8.2'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build Windows .exe Installer & Attach Release Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 cross-compiler & Linux test headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 pkg-config libudev-dev
+
+      - name: Install Rust toolchain (x86_64-pc-windows-gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests & build native Windows .exe + graphical Setup.exe
+        run: |
+          chmod +x scripts/build_windows_installer.sh
+          ./scripts/build_windows_installer.sh
+
+      - name: Generate Czech Release Notes
+        id: notes
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          VER="${TAG#v}"
+          cat <<EOF > release_notes.md
+          ## DualSense FFB v${VER}
+
+          ### Stažení
+          Stáhni a spusť přiložený grafický instalátor **\`DualSenseFFB_v${VER}_Setup.exe\`** níže v sekci **Assets** (obsahuje i tichou automatickou aktualizaci při zachování všech profilů).
+
+          ### Hlavní novinky ve v${VER}
+          - **Oprava LEDek, otáček a Force Feedbacku v *Quickdrive*, *WRC 9* a všech DirectInput FFB hrách:** oprava 16bitového two's complement dekódování záporných FFB sil z \`vJoyInterface.dll\`, podpora \`Constant Force\` + 6stupňové syntézy otáček a automatické oživení LEDek/haptiky pro jakoukoliv hru posílající FFB na \`vJoy #1\`.
+          - **Rozšířený katalog 27 vestavěných závodních her:** nově *WRC 7 / 8 / 9 / 10 / Generations*, *DiRT 4*, *GRID Legends*, *Forza Motorsport* a *Forza Horizon 4*, plus 100% rozsah osy X (\`540° full_lock\`) pro snadné nabindování v *Automobilista 2* a *Project CARS 2*.
+          - **Auto-nastavení volantu ve hrách (Beta) + Rychlé přiřazení os:** automatické přepnutí otevřených konfigurací (*ACC*, *Assetto Corsa*, *DiRT*, *EA SPORTS WRC*) na Volant/telemetrii, FFB-ověřený trezor binárních profilů volantu (*Automobilista 2*, *Project CARS 2*, *WRC 8–Generations*) a 1klikové přiřazení os na kartě **Volant**.
+          - **Přímé \`.exe\` soubory v Assets:** instalátor \`DualSenseFFB_v${VER}_Setup.exe\` i \`dualsense-ffb-studio.exe\` jsou přiloženy přímo jako binární Assets pro 1klikové aktualizace přímo z aplikace.
+          EOF
+
+      - name: Upload .exe Assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
+          name: DualSense FFB ${{ github.event.inputs.tag_name || github.ref_name }}
+          body_path: release_notes.md
+          draft: false
+          prerelease: false
+          overwrite_files: true
+          files: |
+            dist/DualSenseFFB_*_Setup.exe
+            target/x86_64-pc-windows-gnu/release/dualsense-ffb-studio.exe

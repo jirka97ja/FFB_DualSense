@@ -44,7 +44,15 @@ pub struct FfbData {
 #[derive(Clone, Copy, Default)]
 pub struct FfbEffConstant {
     pub effect_block_index: u8,
-    pub magnitude: i32, // -10000 ..= 10000
+    pub magnitude: i32, // -10000 ..= 10000 (vJoyInterface.dll vrací záporná čísla jako 16-bit WORD 0..65535)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FfbEffRamp {
+    pub effect_block_index: u8,
+    pub start: i32, // -10000 ..= 10000 (16-bit WORD two's complement)
+    pub end: i32,   // -10000 ..= 10000 (16-bit WORD two's complement)
 }
 
 #[repr(C)]
@@ -75,7 +83,7 @@ pub struct FfbEffOp {
 pub struct FfbEffPeriod {
     pub effect_block_index: u8,
     pub magnitude: u32, // 0 ..= 10000
-    pub offset: i32,    // -10000 ..= 10000
+    pub offset: i32,    // -10000 ..= 10000 (16-bit WORD two's complement)
     pub phase: u32,     // 0 ..= 35999
     pub period: u32,    // ms (0 ..= 32767)
 }
@@ -85,12 +93,24 @@ pub struct FfbEffPeriod {
 pub struct FfbEffCond {
     pub effect_block_index: u8,
     pub is_y: i32,
-    pub center_point_offset: i32, // -10000 ..= 10000
-    pub pos_coeff: i32,           // -10000 ..= 10000
-    pub neg_coeff: i32,           // -10000 ..= 10000
+    pub center_point_offset: i32, // -10000 ..= 10000 (16-bit WORD two's complement)
+    pub pos_coeff: i32,           // -10000 ..= 10000 (16-bit WORD two's complement)
+    pub neg_coeff: i32,           // -10000 ..= 10000 (16-bit WORD two's complement)
     pub pos_satur: u32,           // 0 ..= 10000
     pub neg_satur: u32,           // 0 ..= 10000
     pub dead_band: i32,           // 0 ..= 1000
+}
+
+/// Opraví kódování záporných 16-bit hodnot z `vJoyInterface.dll` (viz `TwosCompWord2Int` v oficiálním `FfbMon.cpp`):
+/// `vJoyInterface.dll` nulově rozšiřuje 16-bit signed `WORD` do 32-bit `LONG` (např. `-2000` vrátí jako `+63536`),
+/// což dříve ořízlo záporné FFB koeficienty v Quickdrive a WRC 9 na trvalých `+10000` (`100 %`).
+pub fn decode_vjoy_signed_ffb(raw: i32) -> i32 {
+    let signed = if (32_768..=65_535).contains(&raw) {
+        i32::from((raw as u16) as i16)
+    } else {
+        raw
+    };
+    signed.clamp(-10_000, 10_000)
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +122,7 @@ pub struct VJoyFfbHelperFns {
     pub ffb_h_eff_cond: unsafe extern "C" fn(*const FfbData, *mut FfbEffCond) -> u32,
     pub ffb_h_eff_period: unsafe extern "C" fn(*const FfbData, *mut FfbEffPeriod) -> u32,
     pub ffb_h_eff_constant: Option<unsafe extern "C" fn(*const FfbData, *mut FfbEffConstant) -> u32>,
+    pub ffb_h_eff_ramp: Option<unsafe extern "C" fn(*const FfbData, *mut FfbEffRamp) -> u32>,
     pub ffb_h_eff_op: unsafe extern "C" fn(*const FfbData, *mut FfbEffOp) -> u32,
     pub ffb_h_dev_ctrl: unsafe extern "C" fn(*const FfbData, *mut i32) -> u32,
     pub ffb_h_dev_gain: unsafe extern "C" fn(*const FfbData, *mut u8) -> u32,
@@ -148,6 +169,8 @@ struct VJoyFfbReceptor {
     device_paused: bool,
     pending_new_effect_type: i32,
     slots: [FfbEffectSlot; 65],
+    recent_const_ripple: f32,
+    last_ripple_at: Option<Instant>,
     packets_received: u64,
     last_packet_at: Option<Instant>,
 }
@@ -162,6 +185,8 @@ impl VJoyFfbReceptor {
             device_paused: false,
             pending_new_effect_type: ET_NONE,
             slots: [FfbEffectSlot::default(); 65],
+            recent_const_ripple: 0.0,
+            last_ripple_at: None,
             packets_received: 0,
             last_packet_at: None,
         }
@@ -172,6 +197,7 @@ impl VJoyFfbReceptor {
         self.actuators_enabled = true;
         self.device_paused = false;
         self.pending_new_effect_type = ET_NONE;
+        self.recent_const_ripple = 0.0;
     }
 }
 
@@ -283,22 +309,25 @@ pub unsafe extern "system" fn vjoy_ffb_gen_callback(data: *mut c_void, _user_dat
             let pending = g.pending_new_effect_type;
             let active_ok = g.actuators_enabled && !g.device_paused;
             let mut consume_pending = false;
+            let decoded_offset = decode_vjoy_signed_ffb(cond.center_point_offset);
+            let decoded_pos = decode_vjoy_signed_ffb(cond.pos_coeff);
+            let decoded_neg = decode_vjoy_signed_ffb(cond.neg_coeff);
             {
                 let slot = &mut g.slots[idx];
                 if slot.effect_type == ET_NONE {
                     if matches!(pending, ET_SPRNG | ET_DMPR | ET_INRT | ET_FRCTN) {
                         slot.effect_type = pending;
                         consume_pending = true;
-                    } else if idx == 1 || cond.center_point_offset != 0 {
+                    } else if idx == 1 || decoded_offset != 0 {
                         // V Quickdrive je EBI 1 vždy GUID_Spring a EBI 2 GUID_Damper
                         slot.effect_type = ET_SPRNG;
                     } else {
                         slot.effect_type = ET_DMPR;
                     }
                 }
-                slot.cond_center_offset = cond.center_point_offset.clamp(-10_000, 10_000);
-                slot.cond_pos_coeff = cond.pos_coeff.clamp(-10_000, 10_000);
-                slot.cond_neg_coeff = cond.neg_coeff.clamp(-10_000, 10_000);
+                slot.cond_center_offset = decoded_offset;
+                slot.cond_pos_coeff = decoded_pos;
+                slot.cond_neg_coeff = decoded_neg;
                 if active_ok
                     && (slot.cond_pos_coeff != 0
                         || slot.cond_neg_coeff != 0
@@ -314,7 +343,7 @@ pub unsafe extern "system" fn vjoy_ffb_gen_callback(data: *mut c_void, _user_dat
         }
     }
 
-    // 6. Periodic Report (Sine / Square / Triangle – v Quickdrive shake + shake_hz)
+    // 6. Periodic Report (Sine / Square / Triangle – obrubníky, štěrk a nárazy)
     let mut per = FfbEffPeriod::default();
     if (fns.ffb_h_eff_period)(packet, &mut per) == 0 {
         let idx = usize::from(per.effect_block_index);
@@ -324,7 +353,8 @@ pub unsafe extern "system" fn vjoy_ffb_gen_callback(data: *mut c_void, _user_dat
             if slot.effect_type == ET_NONE {
                 slot.effect_type = ET_SINE;
             }
-            slot.period_mag = per.magnitude.min(10_000);
+            let off_abs = decode_vjoy_signed_ffb(per.offset).unsigned_abs();
+            slot.period_mag = per.magnitude.saturating_add(off_abs / 3).min(10_000);
             slot.period_ms = per.period;
             if active_ok && slot.period_mag > 0 {
                 slot.started = true;
@@ -333,19 +363,49 @@ pub unsafe extern "system" fn vjoy_ffb_gen_callback(data: *mut c_void, _user_dat
         }
     }
 
-    // 7. Constant Force Report
+    // 7. Constant Force Report (hlavní FFB kanál ve WRC 9, DiRT Rally 2.0, AMS2, rFactor 2, BeamNG, ETS2)
     if let Some(h_const) = fns.ffb_h_eff_constant {
         let mut cst = FfbEffConstant::default();
         if h_const(packet, &mut cst) == 0 {
             let idx = usize::from(cst.effect_block_index);
             if (1..=64).contains(&idx) {
                 let active_ok = g.actuators_enabled && !g.device_paused;
+                let decoded_mag = decode_vjoy_signed_ffb(cst.magnitude);
+                let prev_mag = g.slots[idx].const_mag;
+                let delta_norm = ((decoded_mag - prev_mag).abs() as f32 / 10_000.0).clamp(0.0, 1.0);
+                if active_ok {
+                    g.recent_const_ripple =
+                        (g.recent_const_ripple * 0.68 + delta_norm * 1.55).clamp(0.0, 1.0);
+                    g.last_ripple_at = Some(now);
+                }
                 let slot = &mut g.slots[idx];
                 if slot.effect_type == ET_NONE {
                     slot.effect_type = ET_CONST;
                 }
-                slot.const_mag = cst.magnitude.clamp(-10_000, 10_000);
+                slot.const_mag = decoded_mag;
                 if active_ok && slot.const_mag != 0 {
+                    slot.started = true;
+                }
+                slot.updated_at = Some(now);
+            }
+        }
+    }
+
+    // 7b. Ramp Force Report
+    if let Some(h_ramp) = fns.ffb_h_eff_ramp {
+        let mut rmp = FfbEffRamp::default();
+        if h_ramp(packet, &mut rmp) == 0 {
+            let idx = usize::from(rmp.effect_block_index);
+            if (1..=64).contains(&idx) {
+                let active_ok = g.actuators_enabled && !g.device_paused;
+                let avg_mag =
+                    (decode_vjoy_signed_ffb(rmp.start) + decode_vjoy_signed_ffb(rmp.end)) / 2;
+                let slot = &mut g.slots[idx];
+                if slot.effect_type == ET_NONE {
+                    slot.effect_type = ET_RAMP;
+                }
+                slot.const_mag = avg_mag;
+                if active_ok && avg_mag != 0 {
                     slot.started = true;
                 }
                 slot.updated_at = Some(now);
@@ -388,6 +448,7 @@ pub struct VJoyFfbSnapshot {
     pub sine_mag: f32,
     pub sine_hz: f32,
     pub constant_force: f32,
+    pub constant_ripple: f32,
 }
 
 pub fn read_vjoy_ffb_snapshot() -> VJoyFfbSnapshot {
@@ -420,7 +481,6 @@ pub fn read_vjoy_ffb_snapshot() -> VJoyFfbSnapshot {
         if !slot.started {
             continue;
         }
-        // Kontrola vypršení konečného efektu (0xFFFF = nekonečný)
         if slot.duration_ms > 0 && slot.duration_ms != 0xFFFF {
             if let Some(t0) = slot.updated_at {
                 if now.duration_since(t0).as_millis() > u128::from(slot.duration_ms) + 80 {
@@ -454,7 +514,7 @@ pub fn read_vjoy_ffb_snapshot() -> VJoyFfbSnapshot {
                     }
                 }
             }
-            ET_CONST => {
+            ET_CONST | ET_RAMP => {
                 let c = ((slot.const_mag as f32 / 10_000.0) * eff_gain).clamp(-1.0, 1.0);
                 if c.abs() > const_f.abs() {
                     const_f = c;
@@ -463,6 +523,12 @@ pub fn read_vjoy_ffb_snapshot() -> VJoyFfbSnapshot {
             _ => {}
         }
     }
+
+    let ripple_decay = g
+        .last_ripple_at
+        .map(|t| (-now.duration_since(t).as_secs_f32() * 11.0).exp())
+        .unwrap_or(0.0);
+    let constant_ripple = (g.recent_const_ripple * ripple_decay * dev_gain).clamp(0.0, 1.0);
 
     VJoyFfbSnapshot {
         packets_received: g.packets_received,
@@ -473,38 +539,42 @@ pub fn read_vjoy_ffb_snapshot() -> VJoyFfbSnapshot {
         sine_mag,
         sine_hz,
         constant_force: const_f,
+        constant_ripple,
     }
 }
 
-/// Zdroj výpočtu otáček / LED pro hru Quickdrive
+/// Zdroj výpočtu otáček / LED pro DirectInput FFB hry (Quickdrive, WRC 9, DiRT, ...)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuickdriveRpmSource {
-    /// Záložní výpočet plynule podle plynu (R2) a brzdy (L2)
+    /// Záložní výpočet plynulé 6stupňové převodovky podle plynu (R2) a brzdy (L2), když hra neposílá FFB
     #[default]
     ThrottleFallback,
-    /// Primární adaptivní výpočet 0..100 % podle maximální rychlosti aktuálního auta z živého FFB
+    /// Primární adaptivní výpočet 0..100 % podle živého Force Feedbacku a rychlosti auta ve hře
     CarMaxSpeedFfb,
 }
 
 impl QuickdriveRpmSource {
     pub fn label_cz(self) -> &'static str {
         match self {
-            Self::CarMaxSpeedFfb => "Max. rychlost auta",
-            Self::ThrottleFallback => "Podle plynu",
+            Self::CarMaxSpeedFfb => "Max. rychlost auta (FFB)",
+            Self::ThrottleFallback => "Virtuální převodovka",
         }
     }
 }
 
-/// Syntetizér telemetrie a otáčkoměru pro Quickdrive (9 vozů s odlišnou max. rychlostí + fallback na plyn)
+/// Univerzální syntetizér telemetrie, otáčkoměru a haptiky z DirectInput Force Feedbacku:
+/// - **Quickdrive (9 vozů):** čte rychlost auta přímo z dynamické tuhosti `ET_SPRNG` (po opravě 16-bit two's complement bugu) + adaptuje strop na max. rychlost každého vozu.
+/// - **WRC 9 / DiRT / Constant-Force simulátory:** kombinuje reálné FFB síly (`ET_CONST` moment + vysokofrekvenční štěrk/obrubníky `constant_ripple` + nárazy) s 6stupňovou setrvačností vozu.
 pub struct QuickdriveTelemetrySynthesizer {
     floor_initialized: bool,
     observed_floor: f32,
     car_peak_signal: f32,
     prev_ffb_sig: f32,
     prev_sine_mag: f32,
+    prev_const_ripple: f32,
     full_throttle_plateau_sec: f32,
     smoothed_speed_ratio: f32,
-    throttle_virtual_speed: f32,
+    inertial_car_speed: f32,
     impact_flash_timer: f32,
     prev_triangle: bool,
 }
@@ -523,9 +593,10 @@ impl QuickdriveTelemetrySynthesizer {
             car_peak_signal: 0.0,
             prev_ffb_sig: 0.0,
             prev_sine_mag: 0.0,
+            prev_const_ripple: 0.0,
             full_throttle_plateau_sec: 0.0,
             smoothed_speed_ratio: 0.0,
-            throttle_virtual_speed: 0.0,
+            inertial_car_speed: 0.0,
             impact_flash_timer: 0.0,
             prev_triangle: false,
         }
@@ -536,89 +607,109 @@ impl QuickdriveTelemetrySynthesizer {
         ffb: &VJoyFfbSnapshot,
         input: &DualSenseInputState,
         normalized_steer: f32,
-        quickdrive_running: bool,
+        game_or_ffb_running: bool,
         use_mouse_kb: bool,
         led_cfg: &LedConfig,
         dt: f32,
     ) -> (TelemetryFrame, QuickdriveRpmSource) {
         let dt_clamped = dt.clamp(0.0005, 0.1);
 
-        // Okamžitý restart etapy v Quickdrive (Trojúhelník -> klávesa R / tlačítko Y) shodí rychlost na 0,
-        // ale ponechá naučený strop max. rychlosti daného auta!
+        // Okamžitý restart etapy (Trojúhelník -> R / Y) shodí rychlost na 0, ale ponechá naučený strop max. rychlosti vozu
         if input.triangle && !self.prev_triangle {
             self.smoothed_speed_ratio = 0.0;
-            self.throttle_virtual_speed = 0.0;
+            self.inertial_car_speed = 0.0;
             self.full_throttle_plateau_sec = 0.0;
         }
         self.prev_triangle = input.triangle;
 
-        // 1. Průběžná integrace záložní rychlosti podle plynu (R2) a brzdy (L2)
         let r2 = input.r2.clamp(0.0, 1.0);
         let l2 = input.l2.clamp(0.0, 1.0);
-        let target_throttle_spd = r2.powf(0.86);
-        if r2 > 0.04 && l2 < 0.30 && target_throttle_spd > self.throttle_virtual_speed {
-            let accel = (0.35 + r2 * 0.62) * dt_clamped;
-            self.throttle_virtual_speed =
-                (self.throttle_virtual_speed + accel).min(target_throttle_spd);
-        } else {
-            let drag = (0.18 + 0.28 * self.throttle_virtual_speed + l2 * 1.45) * dt_clamped;
-            let floor_spd = if l2 > 0.25 { 0.0 } else { target_throttle_spd };
-            self.throttle_virtual_speed = (self.throttle_virtual_speed - drag).max(floor_spd);
-        }
-        self.throttle_virtual_speed = self.throttle_virtual_speed.clamp(0.0, 1.0);
-
-        // 2. Vyhodnocení živého DirectInput FFB signálu (adaptivní strop max. rychlosti pro každé auto)
         let ffb_usable = !use_mouse_kb && ffb.active_recently;
+
+        // 1. Fyzikální podélná setrvačnost vozu (0..1 = 0..230 km/h za ~6.5 s přes 6 rychlostních stupňů, nikoliv skok podle pedálu!)
+        let ffb_corner_drag = if ffb_usable {
+            ffb.constant_force.abs() * 0.10 + ffb.constant_ripple * 0.06
+        } else {
+            0.0
+        };
+        let aero_and_rolling_drag =
+            0.04 + 0.15 * self.inertial_car_speed * self.inertial_car_speed;
+        let brake_decel = l2 * 0.75;
+        let engine_push = if l2 < 0.45 {
+            r2 * (0.34 - 0.11 * self.inertial_car_speed)
+        } else {
+            0.0
+        };
+        let net_accel = engine_push - aero_and_rolling_drag - brake_decel - ffb_corner_drag;
+        self.inertial_car_speed =
+            (self.inertial_car_speed + net_accel * dt_clamped).clamp(0.0, 1.0);
+        if r2 < 0.03 && self.inertial_car_speed < 0.015 {
+            self.inertial_car_speed = 0.0;
+        }
+
+        // 2. Vyhodnocení živého DirectInput FFB signálu (Quickdrive Spring / Sine Hz + detekce nárazů z Constant Force ve WRC 9)
         let mut raw_ffb_sig = ffb.spring_stiffness;
         if raw_ffb_sig < 0.01 && ffb.sine_mag > 0.02 && ffb.sine_hz > 4.0 {
             raw_ffb_sig = (ffb.sine_hz / 110.0).clamp(0.0, 1.0);
         }
 
         if ffb_usable {
-            if !self.floor_initialized {
-                self.observed_floor = raw_ffb_sig;
-                self.car_peak_signal = raw_ffb_sig;
+            if raw_ffb_sig > 0.001 || self.floor_initialized {
+                if !self.floor_initialized {
+                    self.observed_floor = raw_ffb_sig;
+                    self.car_peak_signal = raw_ffb_sig;
+                    self.prev_ffb_sig = raw_ffb_sig;
+                    self.floor_initialized = true;
+                }
+
+                if raw_ffb_sig < self.observed_floor {
+                    self.observed_floor = raw_ffb_sig;
+                } else if r2 < 0.05 && raw_ffb_sig < self.car_peak_signal - 0.04 {
+                    self.observed_floor +=
+                        (raw_ffb_sig - self.observed_floor) * (0.18 * dt_clamped);
+                }
+
+                if raw_ffb_sig > self.car_peak_signal {
+                    let up_alpha = 1.0 - (-dt_clamped * 18.0).exp();
+                    self.car_peak_signal += (raw_ffb_sig - self.car_peak_signal) * up_alpha;
+                }
+
+                let d_sig = (raw_ffb_sig - self.prev_ffb_sig).abs() / dt_clamped;
+                if r2 > 0.85
+                    && l2 < 0.05
+                    && raw_ffb_sig > self.observed_floor + 0.04
+                    && d_sig < 0.08
+                {
+                    self.full_throttle_plateau_sec += dt_clamped;
+                } else {
+                    self.full_throttle_plateau_sec =
+                        (self.full_throttle_plateau_sec - dt_clamped * 2.0).max(0.0);
+                }
+
+                if self.full_throttle_plateau_sec >= 1.8 && raw_ffb_sig < self.car_peak_signal {
+                    let down_alpha = 1.0 - (-dt_clamped * 1.8).exp();
+                    self.car_peak_signal += (raw_ffb_sig - self.car_peak_signal) * down_alpha;
+                }
                 self.prev_ffb_sig = raw_ffb_sig;
-                self.floor_initialized = true;
             }
 
-            if raw_ffb_sig < self.observed_floor {
-                self.observed_floor = raw_ffb_sig;
-            } else if r2 < 0.05 && raw_ffb_sig < self.car_peak_signal - 0.05 {
-                self.observed_floor += (raw_ffb_sig - self.observed_floor) * (0.15 * dt_clamped);
-            }
-
-            // Okamžité zvýšení stropu u rychlejšího vozu
-            if raw_ffb_sig > self.car_peak_signal {
-                let up_alpha = 1.0 - (-dt_clamped * 18.0).exp();
-                self.car_peak_signal += (raw_ffb_sig - self.car_peak_signal) * up_alpha;
-            }
-
-            // Jemná adaptace stropu směrem dolů, pokud hráč přesedl do pomalejšího auta a drží plný plyn na jeho maximálce
-            let d_sig = (raw_ffb_sig - self.prev_ffb_sig).abs() / dt_clamped;
-            if r2 > 0.85 && l2 < 0.05 && raw_ffb_sig > self.observed_floor + 0.05 && d_sig < 0.08 {
-                self.full_throttle_plateau_sec += dt_clamped;
-            } else {
-                self.full_throttle_plateau_sec =
-                    (self.full_throttle_plateau_sec - dt_clamped * 2.0).max(0.0);
-            }
-
-            if self.full_throttle_plateau_sec >= 1.8 && raw_ffb_sig < self.car_peak_signal {
-                let down_alpha = 1.0 - (-dt_clamped * 1.8).exp();
-                self.car_peak_signal += (raw_ffb_sig - self.car_peak_signal) * down_alpha;
-            }
-
-            // Detekce ostrého nárazu z FFB (prudký skok Sine vibrací nebo kolaps tuhosti z vysoké rychlosti)
+            // Detekce ostrého nárazu z FFB (prudký skok Sine / Constant Ripple -> okamžité shození rychlosti vozu i bliknutí LED!)
             let sine_jump = ffb.sine_mag - self.prev_sine_mag;
+            let ripple_jump = ffb.constant_ripple - self.prev_const_ripple;
             let sudden_crash_drop =
-                (self.prev_ffb_sig - raw_ffb_sig) > 0.25 && ffb.sine_mag > 0.35;
-            if (sine_jump > 0.42 && ffb.sine_mag > 0.62) || sudden_crash_drop {
+                (self.prev_ffb_sig - raw_ffb_sig) > 0.25 && (ffb.sine_mag > 0.35 || ffb.constant_ripple > 0.45);
+            if (sine_jump > 0.42 && ffb.sine_mag > 0.62)
+                || (ripple_jump > 0.55 && ffb.constant_ripple > 0.78)
+                || sudden_crash_drop
+            {
                 self.impact_flash_timer = 0.28;
+                self.inertial_car_speed *= 0.38;
             }
-            self.prev_ffb_sig = raw_ffb_sig;
             self.prev_sine_mag = ffb.sine_mag;
+            self.prev_const_ripple = ffb.constant_ripple;
         } else {
             self.prev_sine_mag = 0.0;
+            self.prev_const_ripple = 0.0;
         }
 
         if self.impact_flash_timer > 0.0 {
@@ -626,46 +717,85 @@ impl QuickdriveTelemetrySynthesizer {
         }
 
         let span = self.car_peak_signal - self.observed_floor;
-        let has_dynamic_ffb_speed = ffb_usable && self.floor_initialized && span >= 0.045;
+        let has_dynamic_spring_speed = ffb_usable && self.floor_initialized && span >= 0.035;
+        let has_const_or_periodic_ffb = ffb_usable
+            && (ffb.constant_force.abs() > 0.015
+                || ffb.constant_ripple > 0.015
+                || ffb.sine_mag > 0.015
+                || ffb.damper_coeff > 0.015);
 
-        let rpm_source = if has_dynamic_ffb_speed {
-            let target_ratio = ((raw_ffb_sig - self.observed_floor) / span.max(0.045)).clamp(0.0, 1.0);
-            let alpha = if target_ratio < self.smoothed_speed_ratio - 0.20 {
-                // Při nárazu nebo prudkém brzdění klesnou otáčky okamžitě
+        let max_rpm = 8000;
+        let (speed_ratio, virtual_gear, led_rpm_pct, rpm_source) = if has_dynamic_spring_speed {
+            // Režim A (Quickdrive): přímá 1:1 synchronizace LED s reálnou rychlostí vozu 0..Vmax z FFB Spring tuhosti
+            let target_ratio =
+                ((raw_ffb_sig - self.observed_floor) / span.max(0.035)).clamp(0.0, 1.0);
+            let alpha = if target_ratio < self.smoothed_speed_ratio - 0.18 {
                 1.0 - (-dt_clamped * 24.0).exp()
             } else {
                 1.0 - (-dt_clamped * 12.0).exp()
             };
             self.smoothed_speed_ratio += (target_ratio - self.smoothed_speed_ratio) * alpha;
-            QuickdriveRpmSource::CarMaxSpeedFfb
+            let sr = self.smoothed_speed_ratio.clamp(0.0, 1.0);
+            let gear = if sr < 0.02 {
+                0
+            } else {
+                (1 + (sr * 5.2) as i32).clamp(1, 6)
+            };
+            let pct = speed_ratio_to_led_rpm_pct(
+                sr,
+                led_cfg.rpm_green_start_pct,
+                led_cfg.rpm_shift_blink_pct,
+            );
+            (sr, gear, pct, QuickdriveRpmSource::CarMaxSpeedFfb)
         } else {
-            self.smoothed_speed_ratio = self.throttle_virtual_speed;
-            QuickdriveRpmSource::ThrottleFallback
+            // Režim B (WRC 9 / Constant-Force FFB hry nebo záloha): 6stupňová převodovka se setrvačností vozu a FFB zátěží
+            let ffb_activity_boost = if has_const_or_periodic_ffb {
+                (ffb.constant_ripple * 0.16 + ffb.constant_force.abs() * 0.08).clamp(0.0, 0.18)
+            } else {
+                0.0
+            };
+            let sr = (self.inertial_car_speed + ffb_activity_boost * self.inertial_car_speed)
+                .clamp(0.0, 1.0);
+            self.smoothed_speed_ratio = sr;
+            let (gear, gear_rpm_ratio) = compute_6speed_gearbox_rpm(sr, r2);
+            let pct = speed_ratio_to_led_rpm_pct(
+                gear_rpm_ratio,
+                led_cfg.rpm_green_start_pct,
+                led_cfg.rpm_shift_blink_pct,
+            );
+            let src = if has_const_or_periodic_ffb {
+                QuickdriveRpmSource::CarMaxSpeedFfb
+            } else {
+                QuickdriveRpmSource::ThrottleFallback
+            };
+            (sr, gear, pct, src)
         };
 
-        let speed_ratio = self.smoothed_speed_ratio.clamp(0.0, 1.0);
-        let max_rpm = 8000;
-        let led_rpm_pct = speed_ratio_to_led_rpm_pct(
-            speed_ratio,
-            led_cfg.rpm_green_start_pct,
-            led_cfg.rpm_shift_blink_pct,
-        );
         let rpm = ((led_rpm_pct / 100.0) * max_rpm as f32).round() as i32;
 
-        // 3. Převod FFB Sine + Spring Offset + Constant na obrubníky, smyk a ABS
+        // 3. Převod FFB Sine + Constant Ripple + Constant Force + Spring Offset na obrubníky, štěrk, smyk a ABS
         let (kerb_left, kerb_right, max_wheel_slip) = if ffb_usable {
-            let vib_base = (ffb.sine_mag * 1.25 + ffb.constant_force.abs() * 0.65).clamp(0.0, 1.0);
+            let vib_base = (ffb.sine_mag * 1.25
+                + ffb.constant_ripple * 1.38
+                + ffb.constant_force.abs() * 0.45)
+                .clamp(0.0, 1.0);
             let side_bias = if ffb.spring_offset.abs() > 0.04 {
                 (ffb.spring_offset * 1.6).clamp(-0.65, 0.65)
+            } else if ffb.constant_force.abs() > 0.06 {
+                (ffb.constant_force * 1.1).clamp(-0.65, 0.65)
             } else {
                 (normalized_steer * 0.35).clamp(-0.35, 0.35)
             };
             let kl = (vib_base * (1.0 - side_bias.max(0.0))).clamp(0.0, 1.0);
             let kr = (vib_base * (1.0 + side_bias.min(0.0))).clamp(0.0, 1.0);
-            let slip = (ffb.spring_offset.abs() * 1.35 + ffb.sine_mag * 0.50).clamp(0.0, 1.0);
+            let const_over_grip = (ffb.constant_force.abs() - 0.42).max(0.0) * 1.15;
+            let slip = (ffb.spring_offset.abs() * 1.35
+                + ffb.constant_ripple * 0.85
+                + const_over_grip
+                + ffb.sine_mag * 0.50)
+                .clamp(0.0, 1.0);
             (kl, kr, slip)
         } else {
-            // V režimu Myš + Klávesnice jemná odezva smyku při prudkém zatočení ve vyšší rychlosti
             let synth_slip = if normalized_steer.abs() > 0.58 && speed_ratio > 0.45 {
                 ((normalized_steer.abs() - 0.58) * speed_ratio * 1.15).clamp(0.0, 0.75)
             } else {
@@ -674,25 +804,21 @@ impl QuickdriveTelemetrySynthesizer {
             (0.0, 0.0, synth_slip)
         };
 
-        let hard_braking_abs = l2 > 0.78 && speed_ratio > 0.25;
+        let hard_braking_abs =
+            l2 > 0.76 && (speed_ratio > 0.22 || (ffb_usable && ffb.constant_ripple > 0.20));
         let abs_active = hard_braking_abs || self.impact_flash_timer > 0.0;
-        let rear_slip_or_tc = r2 > 0.65 && max_wheel_slip > 0.40;
-        let virtual_gear = if speed_ratio < 0.02 {
-            0
-        } else {
-            (1 + (speed_ratio * 5.2) as i32).clamp(1, 6)
-        };
+        let rear_slip_or_tc = r2 > 0.62 && max_wheel_slip > 0.36;
 
         let frame = TelemetryFrame {
-            acc_process_running: quickdrive_running,
-            shared_memory_connected: quickdrive_running
+            acc_process_running: game_or_ffb_running,
+            shared_memory_connected: game_or_ffb_running
                 && (ffb_usable || speed_ratio > 0.01 || l2 > 0.05),
-            is_live_on_track: quickdrive_running,
+            is_live_on_track: game_or_ffb_running || ffb_usable,
             in_menu_or_parked: false,
-            car_model: "Quickdrive".to_string(),
+            car_model: "DirectInput FFB".to_string(),
             track_name: String::new(),
-            car_real_steer_lock_deg: Some(260.0),
-            speed_kmh: speed_ratio * 240.0,
+            car_real_steer_lock_deg: None,
+            speed_kmh: speed_ratio * 235.0,
             rpm,
             max_rpm,
             gear: virtual_gear,
@@ -709,8 +835,34 @@ impl QuickdriveTelemetrySynthesizer {
     }
 }
 
-/// Mapuje normalizovaný poměr rychlosti daného auta (0..1) na celé spektrum LED otáčkoměru:
-/// 0 % = klid, 2..18 % = náběh do zelené, 18..96 % = 1 až 5 spodních LED + Zelená->Žlutá->Červená, >= 96 % = blikání na maximálce vozu.
+/// Převede normalizovanou rychlost vozu (0..1) v 6stupňové převodovce na `(stupeň 0..6, otáčky daného stupně 0..1)`
+fn compute_6speed_gearbox_rpm(speed_01: f32, throttle_01: f32) -> (i32, f32) {
+    if speed_01 < 0.012 && throttle_01 < 0.05 {
+        return (0, 0.0);
+    }
+    // Prahové rychlosti přeřazení 1->2->3->4->5->6
+    const EDGES: [f32; 7] = [0.0, 0.16, 0.31, 0.47, 0.64, 0.82, 1.0];
+    let mut gear = 6usize;
+    for g in 1..=6 {
+        if speed_01 <= EDGES[g] {
+            gear = g;
+            break;
+        }
+    }
+    let lo = EDGES[gear - 1];
+    let hi = EDGES[gear];
+    let in_gear = ((speed_01 - lo) / (hi - lo).max(0.05)).clamp(0.0, 1.0);
+    // Po přeřazení otáčky neklesnou na 0, ale na ~38 % pásma dalšího stupně (jako u reálné rally převodovky)
+    let base_rpm = if gear == 1 {
+        (in_gear * 0.88 + throttle_01 * 0.14).clamp(0.0, 1.0)
+    } else {
+        (0.36 + in_gear * 0.64).clamp(0.0, 1.0)
+    };
+    (gear as i32, base_rpm)
+}
+
+/// Mapuje normalizovaný poměr rychlosti / otáček (0..1) na celé spektrum LED otáčkoměru:
+/// 0 % = klid, 2..18 % = náběh do zelené, 18..96 % = 1 až 5 spodních LED + Zelená->Žlutá->Červená, >= 96 % = blikání.
 fn speed_ratio_to_led_rpm_pct(ratio: f32, green_start_pct: f32, shift_blink_pct: f32) -> f32 {
     let r = ratio.clamp(0.0, 1.0);
     if r < 0.02 {
@@ -734,10 +886,21 @@ mod tests {
     #[test]
     fn test_vjoy_c_abi_struct_sizes() {
         assert_eq!(core::mem::size_of::<FfbEffConstant>(), 8);
+        assert_eq!(core::mem::size_of::<FfbEffRamp>(), 12);
         assert_eq!(core::mem::size_of::<FfbEffReport>(), 24);
         assert_eq!(core::mem::size_of::<FfbEffOp>(), 12);
         assert_eq!(core::mem::size_of::<FfbEffPeriod>(), 20);
         assert_eq!(core::mem::size_of::<FfbEffCond>(), 32);
+    }
+
+    #[test]
+    fn test_decode_vjoy_twos_complement_16bit_bug() {
+        // vJoyInterface.dll vrací záporné hodnoty jako zero-extended 16-bit WORD (63536 = -2000)
+        assert_eq!(decode_vjoy_signed_ffb(63_536), -2_000);
+        assert_eq!(decode_vjoy_signed_ffb(55_536), -10_000);
+        assert_eq!(decode_vjoy_signed_ffb(65_535), -1);
+        assert_eq!(decode_vjoy_signed_ffb(2_500), 2_500);
+        assert_eq!(decode_vjoy_signed_ffb(-2_500), -2_500);
     }
 
     #[test]
@@ -750,20 +913,20 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Bez FFB paketů -> automatický fallback "Podle plynu"
+        // 1. Bez FFB paketů -> 6stupňová virtuální převodovka se setrvačností (ne skok na 100 % za vteřinu)
         let idle_ffb = VJoyFfbSnapshot::default();
         let mut last_rpm = 0;
-        for _ in 0..80 {
-            let (frame, src) = synth.step(&idle_ffb, &ds, 0.0, true, false, &led_cfg, 0.02);
+        for _ in 0..400 {
+            let (frame, src) = synth.step(&idle_ffb, &ds, 0.0, true, false, &led_cfg, 0.025);
             assert_eq!(src, QuickdriveRpmSource::ThrottleFallback);
             last_rpm = frame.rpm;
         }
         assert!(
-            last_rpm > 7600,
-            "Plný plyn ve fallback režimu musí rozsvítit plný rozsah LED (rpm={last_rpm})"
+            last_rpm > 7200,
+            "Po rozjezdu na 6. stupeň musí dosáhnout horního pásma LED (rpm={last_rpm})"
         );
 
-        // 2. Živé FFB z rychlého vozu #1 (strop tuhosti Spring = 0.90)
+        // 2. Živé FFB z rychlého vozu #1 v Quickdrive (strop tuhosti Spring = 0.90)
         let mut ffb = VJoyFfbSnapshot {
             packets_received: 10,
             active_recently: true,
@@ -773,7 +936,12 @@ mod tests {
         ds.r2 = 0.0;
         let _ = synth.step(&ffb, &ds, 0.0, true, false, &led_cfg, 0.02);
 
+        // I když držíme plný plyn (R2 = 1.0), pokud auto v Quickdrivu stojí u zdi (spring = 0.05), LED musí zůstat na 0!
         ds.r2 = 1.0;
+        let (stuck_frame, stuck_src) =
+            synth.step(&ffb, &ds, 0.0, true, false, &led_cfg, 0.02);
+        assert_eq!(stuck_src, QuickdriveRpmSource::ThrottleFallback); // span je zatím 0
+
         ffb.spring_stiffness = 0.90;
         let mut fast_car_top_rpm = 0;
         for _ in 0..40 {
@@ -785,9 +953,22 @@ mod tests {
             fast_car_top_rpm >= 7680,
             "Rychlé auto na své max. rychlosti (0.90) musí dosáhnout horního pásma LED ({fast_car_top_rpm})"
         );
+        let _ = stuck_frame;
 
-        // 3. Přesednutí do pomalejšího auta #2 (jeho max. rychlost při plném plynu dává jen 0.48):
-        // Po ustálení na plném plynu se strop přizpůsobí a i pomalejší auto využije 100 % stupnice LED!
+        // Když auto narazí a zastaví (spring_stiffness klesne zpět na 0.06), LED spadnou na 0 i při sešlápnutém plynu R2 = 1.0!
+        ffb.spring_stiffness = 0.06;
+        let mut stopped_rpm = 8000;
+        for _ in 0..30 {
+            let (frame, src) = synth.step(&ffb, &ds, 0.0, true, false, &led_cfg, 0.02);
+            assert_eq!(src, QuickdriveRpmSource::CarMaxSpeedFfb);
+            stopped_rpm = frame.rpm;
+        }
+        assert!(
+            stopped_rpm < 1200,
+            "V Quickdrivu musí LED klesnout podle rychlosti auta, i když hráč drží plyn R2 ({stopped_rpm})"
+        );
+
+        // 3. Přesednutí do pomalejšího auta #2 (max. rychlost dává 0.48) -> adaptace stropu na 100 % stupnice LED
         ffb.spring_stiffness = 0.48;
         let mut slower_car_top_rpm = 0;
         for _ in 0..220 {
@@ -799,5 +980,36 @@ mod tests {
             slower_car_top_rpm >= 7550,
             "Pomalejší auto se po adaptaci max. rychlosti musí také dostat na plný rozsah LED ({slower_car_top_rpm})"
         );
+    }
+
+    #[test]
+    fn test_constant_force_wrc9_haptics_and_speed_synthesis() {
+        let mut synth = QuickdriveTelemetrySynthesizer::new();
+        let led_cfg = LedConfig::default();
+        let ds = DualSenseInputState {
+            connected: true,
+            r2: 0.85,
+            ..Default::default()
+        };
+        // WRC 9 posílá ET_CONST + štěrkové vibrace (constant_ripple), zatímco spring_stiffness je 0
+        let wrc_ffb = VJoyFfbSnapshot {
+            packets_received: 250,
+            active_recently: true,
+            constant_force: -0.62,
+            constant_ripple: 0.48,
+            ..Default::default()
+        };
+        let mut frame = TelemetryFrame::default();
+        let mut src = QuickdriveRpmSource::ThrottleFallback;
+        for _ in 0..80 {
+            let res = synth.step(&wrc_ffb, &ds, -0.4, false, false, &led_cfg, 0.025);
+            frame = res.0;
+            src = res.1;
+        }
+        assert_eq!(src, QuickdriveRpmSource::CarMaxSpeedFfb);
+        assert!(frame.is_live_on_track, "Aktivní FFB musí zapnout haptiku i u neznámé hry");
+        assert!(frame.kerb_left > 0.35 || frame.kerb_right > 0.35);
+        assert!(frame.max_wheel_slip > 0.35);
+        assert!(frame.rpm > 3500);
     }
 }

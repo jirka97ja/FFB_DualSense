@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub mod auto_game_config;
 pub mod config;
 pub mod driver_installer;
 pub mod engine;

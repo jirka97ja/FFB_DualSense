@@ -22,6 +22,8 @@ const HID_USAGE_RZ: u32 = 0x35;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindHelperTarget {
     SteeringAxis,
+    SteerLeftAxis,
+    SteerRightAxis,
     ThrottleAxis,
     BrakeAxis,
     ShiftDownBtn,
@@ -35,15 +37,17 @@ pub enum BindHelperTarget {
 impl BindHelperTarget {
     pub fn label_cz(self) -> &'static str {
         match self {
-            Self::SteeringAxis => "Osa řízení (Volant X)",
-            Self::ThrottleAxis => "Osa plynu (R2 -> vJoy Rz)",
-            Self::BrakeAxis => "Osa brzdy (L2 -> vJoy Z)",
-            Self::ShiftDownBtn => "Podřazení (Button 1 – Šipka dolů)",
-            Self::ShiftUpBtn => "Přeřazení nahoru (Button 2 – Křížek X)",
-            Self::TouchpadTopLeft => "Touchpad Levý horní roh (Button 17)",
-            Self::TouchpadTopRight => "Touchpad Pravý horní roh (Button 18)",
-            Self::TouchpadBottomLeft => "Touchpad Levý dolní roh (Button 19)",
-            Self::TouchpadBottomRight => "Touchpad Pravý dolní roh (Button 20)",
+            Self::SteeringAxis => "Volant (Osa X)",
+            Self::SteerLeftAxis => "Zatočit doleva (Osa X -)",
+            Self::SteerRightAxis => "Zatočit doprava (Osa X +)",
+            Self::ThrottleAxis => "Plyn (R2 -> Osa Rz)",
+            Self::BrakeAxis => "Brzda (L2 -> Osa Z)",
+            Self::ShiftDownBtn => "Podřazení (Button 1)",
+            Self::ShiftUpBtn => "Řazení nahoru (Button 2)",
+            Self::TouchpadTopLeft => "Touchpad LH (Button 17)",
+            Self::TouchpadTopRight => "Touchpad PH (Button 18)",
+            Self::TouchpadBottomLeft => "Touchpad LD (Button 19)",
+            Self::TouchpadBottomRight => "Touchpad PD (Button 20)",
         }
     }
 }
@@ -93,6 +97,7 @@ struct VJoyDynamicApi {
     set_disc_pov: Option<unsafe extern "C" fn(i32, u32, u8) -> i32>,
     set_cont_pov: Option<unsafe extern "C" fn(u32, u32, u8) -> i32>,
     is_device_ffb: Option<unsafe extern "C" fn(u32) -> i32>,
+    ffb_start: Option<unsafe extern "C" fn(u32) -> i32>,
     ffb_register_gen_cb:
         Option<unsafe extern "C" fn(unsafe extern "system" fn(*mut c_void, *mut c_void), *mut c_void)>,
     ffb_helpers: Option<VJoyFfbHelperFns>,
@@ -186,6 +191,7 @@ impl VirtualWheelBackend {
                                 let set_cont_pov = lib.get(b"SetContPov\0").ok().map(|s| *s);
 
                                 let is_device_ffb = lib.get(b"IsDeviceFfb\0").ok().map(|s| *s);
+                                let ffb_start = lib.get(b"FfbStart\0").ok().map(|s| *s);
                                 let ffb_register_gen_cb =
                                     lib.get(b"FfbRegisterGenCB\0").ok().map(|s| *s);
 
@@ -199,6 +205,10 @@ impl VirtualWheelBackend {
                                         ffb_h_eff_period: *lib.get(b"Ffb_h_Eff_Period\0").ok()?,
                                         ffb_h_eff_constant: lib
                                             .get(b"Ffb_h_Eff_Constant\0")
+                                            .ok()
+                                            .map(|s| *s),
+                                        ffb_h_eff_ramp: lib
+                                            .get(b"Ffb_h_Eff_Ramp\0")
                                             .ok()
                                             .map(|s| *s),
                                         ffb_h_eff_op: *lib.get(b"Ffb_h_EffOp\0").ok()?,
@@ -218,6 +228,7 @@ impl VirtualWheelBackend {
                                     set_disc_pov,
                                     set_cont_pov,
                                     is_device_ffb,
+                                    ffb_start,
                                     ffb_register_gen_cb,
                                     ffb_helpers,
                                 })
@@ -262,6 +273,9 @@ impl VirtualWheelBackend {
                     }
 
                     if self.acquired {
+                        if let Some(start_ffb) = api.ffb_start {
+                            let _ = start_ffb(self.device_id);
+                        }
                         register_vjoy_ffb_helpers(self.device_id, api.ffb_helpers);
                         if !self.ffb_cb_registered {
                             if let Some(reg_cb) = api.ffb_register_gen_cb {
@@ -305,8 +319,8 @@ impl VirtualWheelBackend {
     pub fn start_bind_helper(&mut self, target: BindHelperTarget) {
         self.bind_helper = BindHelperStatus {
             active_target: Some(target),
-            countdown_sec: 4.5,
-            pulse_remaining_sec: 2.2,
+            countdown_sec: 3.5,
+            pulse_remaining_sec: 2.0,
         };
     }
 
@@ -443,7 +457,7 @@ impl VirtualWheelBackend {
             } else if self.bind_helper.pulse_remaining_sec > 0.0 {
                 self.bind_helper.pulse_remaining_sec =
                     (self.bind_helper.pulse_remaining_sec - dt).max(0.0);
-                let progress = 1.0 - (self.bind_helper.pulse_remaining_sec / 2.2);
+                let progress = 1.0 - (self.bind_helper.pulse_remaining_sec / 2.0);
                 let wave = (progress * std::f32::consts::PI).sin();
 
                 steer_val = 16384;
@@ -456,6 +470,12 @@ impl VirtualWheelBackend {
                 match target {
                     BindHelperTarget::SteeringAxis => {
                         steer_val = (16384.0 + wave * 16300.0).round().clamp(1.0, 32768.0) as i32;
+                    }
+                    BindHelperTarget::SteerLeftAxis => {
+                        steer_val = (16384.0 - wave * 16383.0).round().clamp(1.0, 32768.0) as i32;
+                    }
+                    BindHelperTarget::SteerRightAxis => {
+                        steer_val = (16384.0 + wave * 16383.0).round().clamp(1.0, 32768.0) as i32;
                     }
                     BindHelperTarget::ThrottleAxis => {
                         throttle_val = (1.0 + wave * 32767.0).round().clamp(1.0, 32768.0) as i32;

@@ -579,6 +579,10 @@ pub struct SystemConfig {
     pub auto_configure_acc_telemetry: bool,
     /// Automaticky nastavit v ACC controls.json Steer Lock na 900° (pro 1:1 synchronizaci volantu)
     pub auto_sync_acc_steer_lock: bool,
+    /// Beta: Automatické přepínání režimu Volant / telemetrie v otevřených konfiguracích her a FFB trezor profilů volantu
+    pub beta_auto_wheel_config: bool,
+    /// Jednorázová migrace v2.8.2 pro plný 100% rozsah osy X v Automobilista 2 / Project CARS 2
+    pub ams2_full_lock_migrated_v282: bool,
     /// Při spuštění tiše na pozadí zkontrolovat dostupnost nové verze na GitHubu
     pub auto_check_updates_on_startup: bool,
     /// Při křížku minimalizovat do System Tray místo ukončení, pokud běží hra
@@ -613,6 +617,8 @@ impl Default for SystemConfig {
             auto_hidhide_cloak: true,
             auto_configure_acc_telemetry: true,
             auto_sync_acc_steer_lock: true,
+            beta_auto_wheel_config: true,
+            ams2_full_lock_migrated_v282: false,
             auto_check_updates_on_startup: true,
             close_to_tray_while_racing: false,
             updater_endpoint: crate::updater::DEFAULT_GITHUB_REPO_URL.to_string(),
@@ -741,6 +747,31 @@ impl AppConfig {
                 {
                     self.system.seeded_game_ids.push(gid.clone());
                 }
+            }
+        }
+
+        if !self.system.ams2_full_lock_migrated_v282 {
+            self.system.ams2_full_lock_migrated_v282 = true;
+            let mut active_updated = false;
+            for (idx, p) in self.profiles.iter_mut().enumerate() {
+                let is_madness = p
+                    .game_id
+                    .as_deref()
+                    .map(|id| {
+                        id.eq_ignore_ascii_case("automobilista_2")
+                            || id.eq_ignore_ascii_case("project_cars_2")
+                    })
+                    .unwrap_or(false);
+                if is_madness && (p.steering.in_game_steer_lock_deg - 900.0).abs() < 1.0 {
+                    p.steering.in_game_steer_lock_deg = 540.0;
+                    p.steering.scale_mode = SteeringScaleMode::FullLockMapped;
+                    if idx == self.active_profile_index {
+                        active_updated = true;
+                    }
+                }
+            }
+            if active_updated {
+                self.apply_selected_slot_to_active();
             }
         }
     }
